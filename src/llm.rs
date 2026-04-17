@@ -53,8 +53,9 @@ impl Message {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ToolCall {
+    #[serde(default = "default_tool_call_id")]
     pub id: String,
-    #[serde(rename = "type")]
+    #[serde(rename = "type", default = "default_tool_call_kind")]
     pub kind: String,
     pub function: FunctionCall,
 }
@@ -62,6 +63,7 @@ pub struct ToolCall {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct FunctionCall {
     pub name: String,
+    #[serde(deserialize_with = "string_or_json")]
     pub arguments: String,
 }
 
@@ -103,6 +105,25 @@ pub fn parse_chat_response(response: &str) -> Result<Message, String> {
         .map_err(|e| format!("failed to decode assistant message: {e}: {msg}"))
 }
 
+fn default_tool_call_id() -> String {
+    "call_shadow".into()
+}
+
+fn default_tool_call_kind() -> String {
+    "function".into()
+}
+
+fn string_or_json<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    match value {
+        Value::String(s) => Ok(s),
+        other => serde_json::to_string(&other).map_err(serde::de::Error::custom),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -112,5 +133,14 @@ mod tests {
         let raw = r#"{"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"read_file","arguments":"{\"file_path\":\"README.md\"}"}}]}}]}"#;
         let msg = parse_chat_response(raw).unwrap();
         assert_eq!(msg.tool_calls.unwrap()[0].function.name, "read_file");
+    }
+
+    #[test]
+    fn parses_object_tool_arguments_from_local_models() {
+        let raw = r#"{"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"type":"function","function":{"name":"read_file","arguments":{"file_path":"README.md"}}}]}}]}"#;
+        let msg = parse_chat_response(raw).unwrap();
+        let call = &msg.tool_calls.unwrap()[0];
+        assert_eq!(call.id, "call_shadow");
+        assert_eq!(call.function.arguments, r#"{"file_path":"README.md"}"#);
     }
 }
