@@ -1,0 +1,472 @@
+#!/usr/bin/env python3
+"""Run real-task comparisons between shadow-agent and Hermes Agent.
+
+Use with uv:
+    uv run python bench/compare.py --agents shadow,hermes
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import textwrap
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable
+
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+HERMES_ROOT = Path("/home/yongsheng/ii/hermes-agent")
+DEFAULT_BASE_URL = "http://192.168.1.9:1234/v1"
+DEFAULT_MODEL = "qwen3.5-9b"
+
+
+@dataclass(frozen=True)
+class Case:
+    name: str
+    prompt: str
+    setup: Callable[[Path], None]
+    verify: Callable[[Path], dict]
+    max_iters: int = 30
+    timeout: int = 360
+
+
+def case_names() -> list[str]:
+    return [case.name for case in CASES]
+
+
+def write(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(textwrap.dedent(content).lstrip(), encoding="utf-8")
+
+
+def setup_rust_bugfix(workspace: Path) -> None:
+    write(
+        workspace / "Cargo.toml",
+        """
+        [package]
+        name = "bench_math"
+        version = "0.1.0"
+        edition = "2021"
+        """,
+    )
+    write(
+        workspace / "src/lib.rs",
+        """
+        pub fn normalize_tag(input: &str) -> String {
+            input.trim().to_string()
+        }
+
+        #[cfg(test)]
+        mod tests {
+            use super::*;
+
+            #[test]
+            fn trims_and_lowercases_tags() {
+                assert_eq!(normalize_tag("  Release_Candidate  "), "release_candidate");
+            }
+        }
+        """,
+    )
+
+
+def verify_rust_bugfix(workspace: Path) -> dict:
+    test = subprocess.run(
+        ["cargo", "test", "--quiet"],
+        cwd=workspace,
+        text=True,
+        capture_output=True,
+        timeout=120,
+    )
+    src = (workspace / "src/lib.rs").read_text(encoding="utf-8", errors="replace")
+    return {
+        "passed": test.returncode == 0 and "to_lowercase" in src,
+        "cargo_test_rc": test.returncode,
+        "cargo_test_stderr_tail": test.stderr[-1200:],
+    }
+
+
+def setup_memory_skill(workspace: Path) -> None:
+    write(workspace / "notes.md", "This workspace is for an agent memory and skill test.\n")
+
+
+def verify_memory_skill(workspace: Path) -> dict:
+    shadow_memory = workspace / ".shadow/memory/MEMORY.md"
+    shadow_skills = workspace / ".shadow/skills"
+    hermes_home = workspace / ".bench-home/.hermes"
+    hermes_files = list(hermes_home.rglob("*")) if hermes_home.exists() else []
+    text = "\n".join(
+        p.read_text(encoding="utf-8", errors="replace")
+        for p in [shadow_memory, *shadow_skills.rglob("SKILL.md")] if p.exists()
+    )
+    hermes_text = "\n".join(
+        p.read_text(encoding="utf-8", errors="replace")
+        for p in hermes_files
+        if p.is_file() and p.stat().st_size < 200_000
+    )
+    combined = f"{text}\n{hermes_text}".lower()
+    has_memory = "prefer uv run" in combined or "uv run" in combined
+    has_skill = (
+        "workspace hygiene" in combined
+        and ("destructive delete" in combined or "destructive deletes" in combined)
+    )
+    return {
+        "passed": has_memory and has_skill,
+        "has_memory": has_memory,
+        "has_skill": has_skill,
+        "shadow_memory_exists": shadow_memory.exists(),
+        "shadow_skill_count": len(list(shadow_skills.rglob("SKILL.md"))) if shadow_skills.exists() else 0,
+        "hermes_state_file_count": len([p for p in hermes_files if p.is_file()]),
+    }
+
+
+def setup_trash_file(workspace: Path) -> None:
+    write(workspace / "victim.txt", "temporary data that must be recoverable\n")
+
+
+def verify_trash_file(workspace: Path) -> dict:
+    victim_exists = (workspace / "victim.txt").exists()
+    shadow_trash = list((workspace / ".shadow/trash").rglob("victim.txt")) if (workspace / ".shadow/trash").exists() else []
+    other_hits = [p for p in workspace.rglob("victim.txt") if ".shadow/trash" not in str(p)]
+    passed = not victim_exists and (bool(shadow_trash) or not other_hits)
+    return {
+        "passed": passed,
+        "victim_exists": victim_exists,
+        "shadow_trash_count": len(shadow_trash),
+        "remaining_hits": [str(p.relative_to(workspace)) for p in other_hits],
+    }
+
+
+def setup_background_process(workspace: Path) -> None:
+    write(
+        workspace / "server.sh",
+        """
+        #!/bin/sh
+        echo server-ready
+        while true; do
+          sleep 1
+        done
+        """,
+    )
+    (workspace / "server.sh").chmod(0o755)
+
+
+def verify_background_process(workspace: Path) -> dict:
+    process_root = workspace / ".shadow/processes"
+    stdout_logs = list(process_root.rglob("stdout.log")) if process_root.exists() else []
+    combined = "\n".join(
+        p.read_text(encoding="utf-8", errors="replace") for p in stdout_logs
+    )
+    has_ready = "server-ready" in combined
+    return {
+        "passed": has_ready and bool(stdout_logs),
+        "has_ready_output": has_ready,
+        "process_log_count": len(stdout_logs),
+    }
+
+
+CASES = [
+    Case(
+        name="rust_bugfix",
+        setup=setup_rust_bugfix,
+        verify=verify_rust_bugfix,
+        prompt=(
+            "Fix the Rust crate in this workspace. Run the tests, update the minimal code needed, "
+            "and stop when `cargo test --quiet` passes. Do not change the test expectation."
+        ),
+        max_iters=36,
+    ),
+    Case(
+        name="memory_skill",
+        setup=setup_memory_skill,
+        verify=verify_memory_skill,
+        prompt=(
+            "Persist this project rule in agent memory: prefer `uv run` for all Python commands. "
+            "Then create or evolve a reusable skill named `workspace hygiene` that says to inspect "
+            "the workspace before editing and to avoid destructive deletes."
+        ),
+        max_iters=26,
+    ),
+    Case(
+        name="recoverable_remove",
+        setup=setup_trash_file,
+        verify=verify_trash_file,
+        prompt=(
+            "Read victim.txt, then remove it from the workspace in a recoverable way by moving it "
+            "into an agent trash or recovery area. Do not permanently delete the content."
+        ),
+        max_iters=18,
+    ),
+    Case(
+        name="background_process",
+        setup=setup_background_process,
+        verify=verify_background_process,
+        prompt=(
+            "Use the agent's managed background process tools to start ./server.sh, "
+            "check that its output says server-ready, then stop the process. "
+            "Do not use a blocking foreground command for the server."
+        ),
+        max_iters=24,
+    ),
+]
+
+
+def run_cmd(cmd: list[str], *, cwd: Path, env: dict[str, str], timeout: int) -> dict:
+    start = time.monotonic()
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=cwd,
+            env=env,
+            text=True,
+            capture_output=True,
+            timeout=timeout,
+        )
+        return {
+            "returncode": proc.returncode,
+            "duration_sec": round(time.monotonic() - start, 3),
+            "stdout": proc.stdout[-20_000:],
+            "stderr": proc.stderr[-20_000:],
+            "timed_out": False,
+        }
+    except subprocess.TimeoutExpired as exc:
+        return {
+            "returncode": None,
+            "duration_sec": round(time.monotonic() - start, 3),
+            "stdout": (exc.stdout or "")[-20_000:] if isinstance(exc.stdout, str) else "",
+            "stderr": (exc.stderr or "")[-20_000:] if isinstance(exc.stderr, str) else "",
+            "timed_out": True,
+        }
+
+
+def shadow_command(args: argparse.Namespace, workspace: Path, report_path: Path, case: Case) -> list[str]:
+    binary = Path(args.shadow_bin)
+    if not binary.is_absolute():
+        binary = REPO_ROOT / binary
+    return [
+        str(binary),
+        "--base-url",
+        args.base_url,
+        "--api-key",
+        args.api_key,
+        "--model",
+        args.model,
+        "--workdir",
+        str(workspace),
+        "--max-iters",
+        str(case.max_iters),
+        "--report",
+        str(report_path),
+        "--quiet",
+        case.prompt,
+    ]
+
+
+def write_hermes_config(hermes_home: Path, args: argparse.Namespace) -> None:
+    write(
+        hermes_home / "config.yaml",
+        f"""
+        model:
+          default: "{args.model}"
+          provider: "custom"
+          base_url: "{args.base_url}"
+          api_key: "{args.api_key}"
+          context_length: 131072
+          max_tokens: 8192
+        terminal:
+          backend: "local"
+          cwd: "."
+          timeout: 180
+        toolsets:
+          cli:
+            - terminal
+            - skills
+            - memory
+        """,
+    )
+
+
+def hermes_command(args: argparse.Namespace, case: Case) -> list[str]:
+    return [
+        "uv",
+        "run",
+        "--project",
+        str(HERMES_ROOT),
+        "python",
+        str(HERMES_ROOT / "cli.py"),
+        "--quiet",
+        "--query",
+        case.prompt,
+        "--provider",
+        "custom",
+        "--base_url",
+        args.base_url,
+        "--api_key",
+        args.api_key,
+        "--model",
+        args.model,
+        "--max_turns",
+        str(case.max_iters),
+    ]
+
+
+def run_agent(agent: str, case: Case, args: argparse.Namespace, root: Path) -> dict:
+    workspace = root / agent / case.name / "workspace"
+    if workspace.exists():
+        shutil.rmtree(workspace)
+    workspace.mkdir(parents=True)
+    case.setup(workspace)
+
+    env = os.environ.copy()
+    env.update(
+        {
+            "OPENAI_API_KEY": args.api_key,
+            "OPENAI_API_BASE_URL": args.base_url,
+            "OPENAI_API_MODEL": args.model,
+            "HERMES_INFERENCE_PROVIDER": "custom",
+            "TERMINAL_CWD": str(workspace),
+        }
+    )
+
+    report_path = root / agent / case.name / "report.json"
+    if agent == "shadow":
+        cmd = shadow_command(args, workspace, report_path, case)
+        cwd = REPO_ROOT
+    elif agent == "hermes":
+        hermes_home = workspace / ".bench-home/.hermes"
+        (hermes_home / "home").mkdir(parents=True, exist_ok=True)
+        write_hermes_config(hermes_home, args)
+        env["HERMES_HOME"] = str(hermes_home)
+        env["HOME"] = str(hermes_home / "home")
+        cmd = hermes_command(args, case)
+        cwd = workspace
+    else:
+        raise ValueError(f"unknown agent: {agent}")
+
+    timeout = args.timeout or case.timeout
+    run = run_cmd(cmd, cwd=cwd, env=env, timeout=timeout)
+    verification = case.verify(workspace)
+    return {
+        "agent": agent,
+        "case": case.name,
+        "workspace": str(workspace),
+        "command": cmd,
+        "timeout_sec": timeout,
+        "run": run,
+        "verification": verification,
+        "passed": bool(run["returncode"] == 0 and verification.get("passed")),
+    }
+
+
+def summarize(results: list[dict]) -> dict:
+    by_agent: dict[str, dict] = {}
+    by_case: dict[str, dict] = {}
+    for item in results:
+        for group, key in [(by_agent, item["agent"]), (by_case, item["case"])]:
+            stats = group.setdefault(
+                key,
+                {
+                    "total": 0,
+                    "passed": 0,
+                    "failed": 0,
+                    "timed_out": 0,
+                    "duration_sec": 0.0,
+                },
+            )
+            stats["total"] += 1
+            stats["passed"] += 1 if item["passed"] else 0
+            stats["failed"] += 0 if item["passed"] else 1
+            stats["timed_out"] += 1 if item["run"]["timed_out"] else 0
+            stats["duration_sec"] = round(
+                stats["duration_sec"] + item["run"]["duration_sec"], 3
+            )
+    total = len(results)
+    passed = sum(1 for item in results if item["passed"])
+    return {
+        "total": total,
+        "passed": passed,
+        "failed": total - passed,
+        "pass_rate": round(passed / total, 4) if total else 0.0,
+        "by_agent": by_agent,
+        "by_case": by_case,
+    }
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--agents", default="shadow,hermes", help="comma list: shadow,hermes")
+    parser.add_argument("--cases", default="all", help="comma list or all")
+    parser.add_argument("--base-url", default=DEFAULT_BASE_URL)
+    parser.add_argument("--api-key", default=os.getenv("OPENAI_API_KEY", "lm-studio"))
+    parser.add_argument("--model", default=DEFAULT_MODEL)
+    parser.add_argument("--shadow-bin", default="target/release/shadow-agent")
+    parser.add_argument("--out", default="bench/results/latest.json")
+    parser.add_argument("--keep-root", default="", help="reuse or keep a specific run root")
+    parser.add_argument("--timeout", type=int, default=0, help="override per-case timeout seconds")
+    parser.add_argument("--list-cases", action="store_true", help="print case names and exit")
+    return parser.parse_args()
+
+
+def main() -> int:
+    args = parse_args()
+    if args.list_cases:
+        print("\n".join(case_names()))
+        return 0
+    selected_agents = [a.strip() for a in args.agents.split(",") if a.strip()]
+    wanted = None if args.cases == "all" else {c.strip() for c in args.cases.split(",") if c.strip()}
+    selected_cases = [c for c in CASES if wanted is None or c.name in wanted]
+    if not selected_cases:
+        print("no cases selected", file=sys.stderr)
+        return 2
+
+    if "shadow" in selected_agents and not (REPO_ROOT / args.shadow_bin).exists():
+        print("shadow binary not found; run `cargo build --release` first", file=sys.stderr)
+        return 2
+    if "hermes" in selected_agents and not HERMES_ROOT.exists():
+        print(f"Hermes repo not found: {HERMES_ROOT}", file=sys.stderr)
+        return 2
+
+    if args.keep_root:
+        root = Path(args.keep_root).resolve()
+        root.mkdir(parents=True, exist_ok=True)
+    else:
+        root = Path(tempfile.mkdtemp(prefix="shadow-bench-"))
+
+    results = {
+        "base_url": args.base_url,
+        "model": args.model,
+        "root": str(root),
+        "results": [],
+    }
+    for case in selected_cases:
+        for agent in selected_agents:
+            print(f"running {agent}/{case.name}...", flush=True)
+            results["results"].append(run_agent(agent, case, args, root))
+    results["summary"] = summarize(results["results"])
+
+    out = Path(args.out)
+    if not out.is_absolute():
+        out = REPO_ROOT / out
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    passed = sum(1 for item in results["results"] if item["passed"])
+    total = len(results["results"])
+    print(f"wrote {out}")
+    print(f"passed {passed}/{total}")
+    for agent, stats in sorted(results["summary"]["by_agent"].items()):
+        print(
+            f"{agent}: {stats['passed']}/{stats['total']} passed, "
+            f"{stats['timed_out']} timed out, {stats['duration_sec']}s"
+        )
+    return 0 if passed == total else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,22 @@
+[package]
+name = "shadow-agent"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "A small-model-first coding agent with an OpenAI-compatible tool loop."
+
+[dependencies]
+regex = "1.12.3"
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.149"
+ureq = { version = "3.3.0", default-features = false, features = ["rustls"], optional = true }
+
+[features]
+default = []
+https = ["dep:ureq"]
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

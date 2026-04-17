@@ -1,0 +1,111 @@
+# Shadow Agent
+
+Shadow Agent is a Rust coding-agent prototype aimed at local and smaller
+models. It speaks the OpenAI chat-completions tool-calling format used by LM
+Studio and other local inference servers.
+
+The implementation is intentionally conservative for RISC-V deployment:
+
+- single Rust binary at runtime
+- plain HTTP client implemented on `std::net::TcpStream`
+- no OpenSSL or system TLS dependency
+- tool loop compatible with OpenAI-style `tools` and `tool_calls`
+- core file and command tools inspired by Swival
+- trajectory JSONL output inspired by Hermes Agent harnesses
+
+## Quickstart
+
+Create `.env` in this repository:
+
+```sh
+export OPENAI_API_BASE_URL=http://127.0.0.1:1234/v1
+export OPENAI_API_KEY=lm-studio
+export OPENAI_API_MODEL=your-loaded-model
+```
+
+Run a task:
+
+```sh
+cargo run -- "Read this repo and summarize the build commands."
+```
+
+Useful flags:
+
+```sh
+cargo run -- --base-url http://127.0.0.1:1234/v1 --model qwen3-coder "Fix tests"
+cargo run -- --workdir /path/to/project --max-iters 40 "Implement feature X"
+cargo run -- --trajectory .shadow/trajectories/run.jsonl "Investigate bug"
+cargo run -- --report run.json --commands none "Analyze the code"
+cargo run -- --files all --commands git,cargo "Run validation"
+```
+
+Core tool families currently include:
+
+- workspace inspection: `workspace_status`, `list_files`, `grep`, `outline`
+- file edits: `read_file`, `read_multiple_files`, `write_file`, `edit_file`, `trash_file`, `restore_file`
+- terminal harness: `run_command`, `run_shell_command`, `start_process`, `process_status`, `process_output`, `stop_process`
+- agent state: `todo`, `think`, `snapshot`, `finish`
+- self-improvement: `memory`, `list_skills`, `use_skill`, `evolve_skill`
+- web text fetch: `fetch_url`
+
+The local development baseline is:
+
+```sh
+./target/release/shadow-agent \
+  --base-url http://192.168.1.9:1234/v1 \
+  --model qwen3.5-9b \
+  "Read this repo"
+```
+
+## Static/RISC-V Build Notes
+
+For a static Linux binary, prefer a musl target:
+
+```sh
+rustup target add riscv64gc-unknown-linux-musl
+cargo build --release --target riscv64gc-unknown-linux-musl
+```
+
+On machines without a RISC-V musl linker/libc, use the Docker build script:
+
+```sh
+sh scripts/build-riscv64-musl.sh
+file target/riscv64gc-unknown-linux-musl/release/shadow-agent
+```
+
+The script forces `crt-static`, producing a single static RISC-V ELF.
+
+The current HTTP client supports `http://` endpoints, which matches local LM
+Studio deployments. HTTPS endpoints are available for development builds with:
+
+```sh
+cargo run --features https -- "Reply exactly: ok"
+```
+
+## Benchmarks
+
+The comparison harness runs Shadow and Hermes against the same LM Studio
+OpenAI-compatible endpoint in isolated temporary workspaces. Python commands use
+`uv`.
+
+```sh
+cargo build --release
+uv run python bench/compare.py --agents shadow,hermes --cases all
+```
+
+Useful focused runs:
+
+```sh
+uv run python bench/compare.py --agents shadow --cases all --out bench/results/shadow.json
+uv run python bench/compare.py --agents hermes --cases recoverable_remove --out bench/results/hermes-trash.json
+```
+
+Current cases cover:
+
+- fixing a failing Rust test and verifying with `cargo test --quiet`
+- persisting memory and evolving a reusable workspace skill
+- moving a file into a recoverable trash area instead of permanently deleting it
+- starting, inspecting, and stopping a managed background process
+
+Results are written as JSON with command lines, stdout/stderr tails, durations,
+workspace paths, and verifier details.

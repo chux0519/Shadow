@@ -1,0 +1,4 @@
+/target/
+/.env
+/bench/results/
+**/__pycache__/
