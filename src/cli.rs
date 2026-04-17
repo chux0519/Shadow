@@ -14,6 +14,8 @@ pub struct Args {
     pub yolo: bool,
     pub no_read_guard: bool,
     pub quiet: bool,
+    pub list_tools: bool,
+    pub version: bool,
 }
 
 impl Args {
@@ -33,6 +35,8 @@ impl Args {
             yolo: false,
             no_read_guard: false,
             quiet: false,
+            list_tools: false,
+            version: false,
         };
 
         let mut i = 0;
@@ -89,6 +93,8 @@ impl Args {
                 "--yolo" => out.yolo = true,
                 "--no-read-guard" => out.no_read_guard = true,
                 "--quiet" | "-q" => out.quiet = true,
+                "--list-tools" => out.list_tools = true,
+                "--version" | "-V" => out.version = true,
                 _ if arg.starts_with('-') => {
                     return Err(format!("unknown flag: {arg}\n\n{}", help_text()));
                 }
@@ -128,6 +134,8 @@ pub fn help_text() -> String {
        --yolo               Shorthand for --files all --commands all\n\
        --no-read-guard      Allow writing existing files before reading them\n\
        -q, --quiet          Hide progress logs\n\
+       --list-tools         Print tool schemas as JSON and exit\n\
+       -V, --version        Print version and exit\n\
        -h, --help           Show this help\n"
         .to_string()
 }
