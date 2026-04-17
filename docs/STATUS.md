@@ -17,10 +17,13 @@ Latest Shadow benchmark result on LM Studio `qwen3.5-9b`:
 
 | Case | Result | Purpose |
 | --- | --- | --- |
-| `rust_bugfix` | pass | edit code and validate with `cargo test --quiet` |
-| `memory_skill` | pass | persist memory and evolve a reusable skill |
-| `recoverable_remove` | pass | move files to trash without permanent delete |
-| `background_process` | pass | start, inspect, and stop a managed background process |
+| `rust_bugfix` | pass, 21.4s | edit code and validate with `cargo test --quiet` |
+| `memory_skill` | pass, 27.1s | persist memory and evolve a reusable skill |
+| `recoverable_remove` | pass, 21.8s | move files to trash without permanent delete |
+| `background_process` | pass, 14.4s | start, inspect, and stop a managed background process |
+| `multi_edit_refactor` | pass, 42.2s | coordinated exact edits across multiple files |
+
+Full run: `5/5 passed`, `0 timed out`, `126.8s`.
 
 RISC-V static release target:
 
@@ -40,8 +43,8 @@ ELF 64-bit LSB executable, UCB RISC-V, statically linked, stripped
 - OpenAI-compatible chat completions and tool calls
 - compacting agent loop for smaller context windows
 - report and trajectory output
-- workspace status, grep, outline, file reads, multi-file reads
-- exact file edits, full writes, safe trash, restore from trash
+- workspace status, file status, grep, outline, file reads, multi-file reads
+- exact file edits, batch exact edits, full writes, safe trash, restore from trash
 - command execution with timeout
 - managed background processes with stdout/stderr logs
 - todo, thought scratchpad, snapshots, explicit finish tool
@@ -54,7 +57,6 @@ ELF 64-bit LSB executable, UCB RISC-V, statically linked, stripped
 ## Next Gaps
 
 - richer session resume/search
-- better patch-style multi-edit tool
 - stronger memory ranking and optional pruning
 - more benchmark cases from real Hermes/Swival workflows
 - optional interactive mode

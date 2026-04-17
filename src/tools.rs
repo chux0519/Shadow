@@ -95,6 +95,7 @@ impl ToolRuntime {
                 arg_usize(args, "tail"),
             ),
             "workspace_status" => self.workspace_status(),
+            "file_status" => self.file_status(arg_str(args, "file_path").unwrap_or("")),
             "read_multiple_files" => self.read_multiple_files(args),
             "write_file" => self.write_file(
                 arg_str(args, "file_path").unwrap_or(""),
@@ -110,6 +111,7 @@ impl ToolRuntime {
                     .unwrap_or(false),
                 arg_usize(args, "line_number"),
             ),
+            "multi_edit" => self.multi_edit(args),
             "trash_file" => self.trash_file(arg_str(args, "file_path").unwrap_or("")),
             "restore_file" => self.restore_file(args),
             "list_files" => self.list_files(
@@ -239,6 +241,31 @@ impl ToolRuntime {
             push_limited(&mut out, &proc_status);
         }
         out
+    }
+
+    fn file_status(&self, file_path: &str) -> String {
+        let Ok(path) = self.safe_path(file_path) else {
+            return format!("error: path is outside workspace: {file_path}");
+        };
+        if !path.exists() {
+            return format!("exists: false\npath: {file_path}");
+        }
+        let Ok(meta) = path.metadata() else {
+            return format!("error: failed to stat: {file_path}");
+        };
+        let kind = if meta.is_dir() {
+            "directory"
+        } else if meta.is_file() {
+            "file"
+        } else {
+            "other"
+        };
+        format!(
+            "exists: true\npath: {}\ntype: {}\nsize_bytes: {}",
+            rel_display(&self.base_dir, &path),
+            kind,
+            meta.len()
+        )
     }
 
     fn read_file(
@@ -431,6 +458,75 @@ impl ToolRuntime {
         }
     }
 
+    fn multi_edit(&mut self, args: &Value) -> String {
+        let Some(edits) = args.get("edits").and_then(Value::as_array) else {
+            return "error: edits must be an array".into();
+        };
+        if edits.is_empty() {
+            return "error: edits list is empty".into();
+        }
+        if edits.len() > 50 {
+            return "error: too many edits, maximum is 50".into();
+        }
+
+        let mut contents: HashMap<PathBuf, (String, String)> = HashMap::new();
+        let mut changed_paths = Vec::new();
+
+        for (idx, edit) in edits.iter().enumerate() {
+            let file_path = edit.get("file_path").and_then(Value::as_str).unwrap_or("");
+            let old = edit.get("old_string").and_then(Value::as_str).unwrap_or("");
+            let new = edit.get("new_string").and_then(Value::as_str).unwrap_or("");
+            let replace_all = edit
+                .get("replace_all")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let line_number = edit
+                .get("line_number")
+                .and_then(Value::as_u64)
+                .map(|n| n as usize);
+            if file_path.is_empty() {
+                return format!("error: edit {} missing file_path", idx + 1);
+            }
+            if old.is_empty() {
+                return format!("error: edit {} old_string must not be empty", idx + 1);
+            }
+            let Ok(path) = self.safe_path(file_path) else {
+                return format!(
+                    "error: edit {} path is outside workspace: {file_path}",
+                    idx + 1
+                );
+            };
+            if let Some(err) = self.check_write_guard(&path) {
+                return format!("error: edit {} blocked: {err}", idx + 1);
+            }
+            if !contents.contains_key(&path) {
+                let Ok(content) = fs::read_to_string(&path) else {
+                    return format!("error: edit {} failed to read file: {file_path}", idx + 1);
+                };
+                contents.insert(path.clone(), (file_path.to_string(), content));
+                changed_paths.push(path.clone());
+            }
+            let (_, content) = contents.get_mut(&path).expect("content inserted");
+            match apply_text_edit(content, old, new, replace_all, line_number) {
+                Ok(updated) => *content = updated,
+                Err(err) => return format!("error: edit {} failed: {err}", idx + 1),
+            }
+        }
+
+        let mut out = format!("applied_edits: {}\n", edits.len());
+        for path in changed_paths {
+            let Some((file_path, content)) = contents.remove(&path) else {
+                continue;
+            };
+            if let Err(e) = fs::write(&path, content.as_bytes()) {
+                return format!("error: failed to write {file_path}: {e}");
+            }
+            self.written_files.insert(path);
+            push_limited(&mut out, &format!("- {file_path}\n"));
+        }
+        out
+    }
+
     fn trash_file(&mut self, file_path: &str) -> String {
         let Ok(path) = self.safe_path(file_path) else {
             return format!("error: path is outside workspace: {file_path}");
@@ -472,7 +568,9 @@ impl ToolRuntime {
                         writeln!(f, "{record}")
                     });
                 self.cleanup_trash();
-                format!("Moved {file_path} to .shadow/trash/{trash_id}/")
+                format!(
+                    "Moved {file_path} to .shadow/trash/{trash_id}/. Restore with restore_file original_path={file_path} or id={trash_id}."
+                )
             }
             Err(e) => format!("error: failed to move file to trash: {e}"),
         }
@@ -1540,6 +1638,13 @@ fn base_tool_schemas() -> Vec<Value> {
             }),
         ),
         schema(
+            "file_status",
+            "Check whether a workspace path exists and report its type and size. Use this instead of recursive search for existence checks.",
+            json!({
+                "type":"object","properties":{"file_path":{"type":"string"}},"required":["file_path"]
+            }),
+        ),
+        schema(
             "read_multiple_files",
             "Read up to 20 files in one call, each with optional offset/limit/tail.",
             json!({
@@ -1558,6 +1663,13 @@ fn base_tool_schemas() -> Vec<Value> {
             "Replace exact text in an existing file. Use line_number to disambiguate repeated matches.",
             json!({
                 "type":"object","properties":{"file_path":{"type":"string"},"old_string":{"type":"string"},"new_string":{"type":"string"},"replace_all":{"type":"boolean","default":false},"line_number":{"type":"integer"}},"required":["file_path","old_string","new_string"]
+            }),
+        ),
+        schema(
+            "multi_edit",
+            "Apply up to 50 exact text replacements across one or more files in one tool call. Prefer this over edit_file when changing multiple strings. All edits are validated before files are written.",
+            json!({
+                "type":"object","properties":{"edits":{"type":"array","items":{"type":"object","properties":{"file_path":{"type":"string"},"old_string":{"type":"string"},"new_string":{"type":"string"},"replace_all":{"type":"boolean","default":false},"line_number":{"type":"integer"}},"required":["file_path","old_string","new_string"]}}},"required":["edits"]
             }),
         ),
         schema(
@@ -1873,6 +1985,46 @@ fn find_matches(content: &str, needle: &str) -> Vec<(usize, usize)> {
         .collect()
 }
 
+fn apply_text_edit(
+    content: &str,
+    old: &str,
+    new: &str,
+    replace_all: bool,
+    line_number: Option<usize>,
+) -> Result<String, String> {
+    let matches = find_matches(content, old);
+    if matches.is_empty() {
+        return Err("old_string not found".into());
+    }
+    if replace_all {
+        return Ok(content.replace(old, new));
+    }
+    let filtered = if let Some(line) = line_number {
+        matches
+            .iter()
+            .copied()
+            .filter(|(start, end)| span_touches_line(content, *start, *end, line))
+            .collect::<Vec<_>>()
+    } else {
+        matches.clone()
+    };
+    if filtered.is_empty() {
+        return Err("no match touches requested line_number".into());
+    }
+    if filtered.len() > 1 {
+        return Err(format!(
+            "old_string appears {} times; pass line_number or set replace_all=true",
+            matches.len()
+        ));
+    }
+    let (start, end) = filtered[0];
+    let mut updated = String::new();
+    updated.push_str(&content[..start]);
+    updated.push_str(new);
+    updated.push_str(&content[end..]);
+    Ok(updated)
+}
+
 fn span_touches_line(content: &str, start: usize, end: usize, line: usize) -> bool {
     let mut pos = 0;
     for (idx, text) in content.split_inclusive('\n').enumerate() {
@@ -2134,6 +2286,53 @@ mod tests {
     }
 
     #[test]
+    fn multi_edit_updates_multiple_files_atomically() {
+        let (mut rt, dir) = runtime();
+        fs::write(dir.join("a.txt"), "alpha\nbeta\n").unwrap();
+        fs::write(dir.join("b.txt"), "red\nblue\n").unwrap();
+        let _ = rt.read_file("a.txt", 1, 10, None);
+        let _ = rt.read_file("b.txt", 1, 10, None);
+        let out = rt.dispatch(
+            "multi_edit",
+            &json!({"edits":[
+                {"file_path":"a.txt","old_string":"alpha","new_string":"ALPHA"},
+                {"file_path":"b.txt","old_string":"blue","new_string":"BLUE"}
+            ]}),
+            0,
+        );
+        assert!(out.contains("applied_edits: 2"));
+        assert!(
+            fs::read_to_string(dir.join("a.txt"))
+                .unwrap()
+                .contains("ALPHA")
+        );
+        assert!(
+            fs::read_to_string(dir.join("b.txt"))
+                .unwrap()
+                .contains("BLUE")
+        );
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn multi_edit_does_not_write_when_later_edit_fails() {
+        let (mut rt, dir) = runtime();
+        fs::write(dir.join("a.txt"), "alpha\n").unwrap();
+        let _ = rt.read_file("a.txt", 1, 10, None);
+        let out = rt.dispatch(
+            "multi_edit",
+            &json!({"edits":[
+                {"file_path":"a.txt","old_string":"alpha","new_string":"ALPHA"},
+                {"file_path":"a.txt","old_string":"missing","new_string":"MISSING"}
+            ]}),
+            0,
+        );
+        assert!(out.contains("old_string not found"));
+        assert_eq!(fs::read_to_string(dir.join("a.txt")).unwrap(), "alpha\n");
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
     fn memory_remember_and_recall() {
         let (mut rt, dir) = runtime();
         let saved = rt.dispatch(
@@ -2231,6 +2430,18 @@ mod tests {
         let out = rt.dispatch("workspace_status", &json!({}), 0);
         assert!(out.contains("workspace:"));
         assert!(out.contains("note.txt"));
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn file_status_reports_missing_and_existing_paths() {
+        let (mut rt, dir) = runtime();
+        fs::write(dir.join("note.txt"), "hello").unwrap();
+        let existing = rt.dispatch("file_status", &json!({"file_path":"note.txt"}), 0);
+        assert!(existing.contains("exists: true"));
+        assert!(existing.contains("size_bytes: 5"));
+        let missing = rt.dispatch("file_status", &json!({"file_path":"missing.txt"}), 0);
+        assert!(missing.contains("exists: false"));
         fs::remove_dir_all(dir).ok();
     }
 }

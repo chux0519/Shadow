@@ -41,8 +41,8 @@ cargo run -- --files all --commands git,cargo "Run validation"
 
 Core tool families currently include:
 
-- workspace inspection: `workspace_status`, `list_files`, `grep`, `outline`
-- file edits: `read_file`, `read_multiple_files`, `write_file`, `edit_file`, `trash_file`, `restore_file`
+- workspace inspection: `workspace_status`, `file_status`, `list_files`, `grep`, `outline`
+- file edits: `read_file`, `read_multiple_files`, `write_file`, `edit_file`, `multi_edit`, `trash_file`, `restore_file`
 - terminal harness: `run_command`, `run_shell_command`, `start_process`, `process_status`, `process_output`, `stop_process`
 - agent state: `todo`, `think`, `snapshot`, `finish`
 - self-improvement: `memory`, `list_skills`, `use_skill`, `evolve_skill`
@@ -106,6 +106,7 @@ Current cases cover:
 - persisting memory and evolving a reusable workspace skill
 - moving a file into a recoverable trash area instead of permanently deleting it
 - starting, inspecting, and stopping a managed background process
+- applying coordinated edits across multiple files with `multi_edit`
 
 Results are written as JSON with command lines, stdout/stderr tails, durations,
 workspace paths, and verifier details.

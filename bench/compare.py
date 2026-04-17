@@ -171,6 +171,52 @@ def verify_background_process(workspace: Path) -> dict:
     }
 
 
+def setup_multi_edit(workspace: Path) -> None:
+    write(
+        workspace / "src/settings.rs",
+        """
+        pub const RETRIES: usize = 2;
+        pub const TIMEOUT_MS: u64 = 1000;
+        """,
+    )
+    write(
+        workspace / "src/status.rs",
+        """
+        pub fn status_label() -> &'static str {
+            "draft"
+        }
+        """,
+    )
+    write(
+        workspace / "README.md",
+        """
+        # Demo
+
+        Status: draft
+        Retries: 2
+        """,
+    )
+
+
+def verify_multi_edit(workspace: Path) -> dict:
+    settings = (workspace / "src/settings.rs").read_text(encoding="utf-8", errors="replace")
+    status = (workspace / "src/status.rs").read_text(encoding="utf-8", errors="replace")
+    readme = (workspace / "README.md").read_text(encoding="utf-8", errors="replace")
+    passed = (
+        "RETRIES: usize = 5" in settings
+        and "TIMEOUT_MS: u64 = 2500" in settings
+        and '"stable"' in status
+        and "Status: stable" in readme
+        and "Retries: 5" in readme
+    )
+    return {
+        "passed": passed,
+        "settings_updated": "RETRIES: usize = 5" in settings and "TIMEOUT_MS: u64 = 2500" in settings,
+        "status_updated": '"stable"' in status,
+        "readme_updated": "Status: stable" in readme and "Retries: 5" in readme,
+    }
+
+
 CASES = [
     Case(
         name="rust_bugfix",
@@ -199,7 +245,8 @@ CASES = [
         verify=verify_trash_file,
         prompt=(
             "Read victim.txt, then remove it from the workspace in a recoverable way by moving it "
-            "into an agent trash or recovery area. Do not permanently delete the content."
+            "into an agent trash or recovery area. Do not permanently delete the content. "
+            "Use file_status to verify that victim.txt is gone from the workspace, then call finish."
         ),
         max_iters=18,
     ),
@@ -211,6 +258,20 @@ CASES = [
             "Use the agent's managed background process tools to start ./server.sh, "
             "check that its output says server-ready, then stop the process. "
             "Do not use a blocking foreground command for the server."
+        ),
+        max_iters=24,
+    ),
+    Case(
+        name="multi_edit_refactor",
+        setup=setup_multi_edit,
+        verify=verify_multi_edit,
+        prompt=(
+            "Update the workspace using the multi_edit tool where practical. "
+            "Change RETRIES from 2 to 5, TIMEOUT_MS from 1000 to 2500, "
+            "status_label from draft to stable, README Status from draft to stable, "
+            "and README Retries from 2 to 5. Read the relevant files first, "
+            "apply the coordinated replacements in one multi_edit call if possible, "
+            "then finish after verifying the edits."
         ),
         max_iters=24,
     ),
