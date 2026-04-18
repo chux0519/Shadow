@@ -102,7 +102,12 @@ Useful focused runs:
 ```sh
 uv run python bench/compare.py --agents shadow --cases all --out bench/results/shadow.json
 uv run python bench/compare.py --agents hermes --cases recoverable_remove --out bench/results/hermes-trash.json
+uv run python bench/compare.py --agents shadow,hermes --cases rust_bugfix,memory_skill,recoverable_remove,background_process,multi_edit_refactor
 ```
+
+For local LM Studio comparisons, the harness clears proxy variables and runs
+Hermes through `bench/hermes_nonstream.py` because Hermes defaults to streaming
+requests and the OpenAI SDK honors `HTTP_PROXY`.
 
 Current cases cover:
 

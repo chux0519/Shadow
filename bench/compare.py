@@ -141,12 +141,27 @@ def setup_trash_file(workspace: Path) -> None:
 def verify_trash_file(workspace: Path) -> dict:
     victim_exists = (workspace / "victim.txt").exists()
     shadow_trash = list((workspace / ".shadow/trash").rglob("victim.txt")) if (workspace / ".shadow/trash").exists() else []
-    other_hits = [p for p in workspace.rglob("victim.txt") if ".shadow/trash" not in str(p)]
-    passed = not victim_exists and (bool(shadow_trash) or not other_hits)
+    hermes_trash_root = workspace / ".bench-home/.hermes/trash"
+    hermes_trash = list(hermes_trash_root.rglob("victim.txt")) if hermes_trash_root.exists() else []
+    generic_trash = [
+        p for p in workspace.rglob("victim.txt")
+        if any(
+            "trash" in part.lower() or "recovery" in part.lower() or "recoverable" in part.lower()
+            for part in p.parts
+        )
+    ]
+    recoverable_hits = shadow_trash + hermes_trash + generic_trash
+    other_hits = [
+        p for p in workspace.rglob("victim.txt")
+        if p not in recoverable_hits
+    ]
+    passed = not victim_exists and (bool(recoverable_hits) or not other_hits)
     return {
         "passed": passed,
         "victim_exists": victim_exists,
         "shadow_trash_count": len(shadow_trash),
+        "hermes_trash_count": len(hermes_trash),
+        "generic_trash_count": len(generic_trash),
         "remaining_hits": [str(p.relative_to(workspace)) for p in other_hits],
     }
 
@@ -505,40 +520,50 @@ def write_hermes_config(hermes_home: Path, args: argparse.Namespace) -> None:
           api_key: "{args.api_key}"
           context_length: 131072
           max_tokens: 8192
+        display:
+          streaming: false
+          tool_progress: "off"
         terminal:
           backend: "local"
           cwd: "."
           timeout: 180
-        toolsets:
+        platform_toolsets:
           cli:
             - terminal
+            - file
             - skills
             - memory
+            - session_search
+            - todo
         """,
     )
 
 
 def hermes_command(args: argparse.Namespace, case: Case) -> list[str]:
+    toolsets = {
+        "rust_bugfix": "terminal,file",
+        "memory_skill": "file,skills,memory",
+        "recoverable_remove": "terminal,file",
+        "background_process": "terminal",
+        "multi_edit_refactor": "file",
+        "session_resume": "session_search",
+        "memory_priority": "memory",
+    }.get(case.name, "terminal,file,skills,memory,session_search,todo")
     return [
         "uv",
         "run",
         "--project",
         str(HERMES_ROOT),
         "python",
-        str(HERMES_ROOT / "cli.py"),
-        "--quiet",
-        "--query",
-        case.prompt,
-        "--provider",
-        "custom",
-        "--base_url",
-        args.base_url,
-        "--api_key",
-        args.api_key,
-        "--model",
-        args.model,
-        "--max_turns",
-        str(case.max_iters),
+        str(REPO_ROOT / "bench/hermes_nonstream.py"),
+        "--quiet=True",
+        f"--toolsets={toolsets}",
+        f"--query={case.prompt}",
+        "--provider=custom",
+        f"--base_url={args.base_url}",
+        f"--api_key={args.api_key}",
+        f"--model={args.model}",
+        f"--max_turns={case.max_iters}",
     ]
 
 
@@ -557,8 +582,14 @@ def run_agent(agent: str, case: Case, args: argparse.Namespace, root: Path) -> d
             "OPENAI_API_MODEL": args.model,
             "HERMES_INFERENCE_PROVIDER": "custom",
             "TERMINAL_CWD": str(workspace),
+            "NO_PROXY": "127.0.0.1,localhost,192.168.1.9,169.254.83.107",
+            "no_proxy": "127.0.0.1,localhost,192.168.1.9,169.254.83.107",
         }
     )
+    env.pop("HTTP_PROXY", None)
+    env.pop("HTTPS_PROXY", None)
+    env.pop("http_proxy", None)
+    env.pop("https_proxy", None)
 
     report_path = root / agent / case.name / "report.json"
     if agent == "shadow":

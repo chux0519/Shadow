@@ -29,6 +29,22 @@ Latest Shadow benchmark result on LM Studio `qwen3.5-9b`:
 
 Full run: `9/9 passed`, `0 timed out`, `230.9s`.
 
+Latest Hermes comparison on the same LM Studio endpoint:
+
+| Case | Shadow | Hermes | Note |
+| --- | --- | --- | --- |
+| `rust_bugfix` | pass, 34.3s | pass, 70.3s | both fix and verify Rust tests |
+| `memory_skill` | pass, 26.2s | pass, 50.8s | both persist memory and create a skill |
+| `recoverable_remove` | pass, 21.7s | pass, 37.2s | both move the file to a recoverable trash area |
+| `background_process` | pass, 20.1s | fail, 104.5s | Hermes starts the process but does not capture `server-ready` before iteration exhaustion |
+| `multi_edit_refactor` | pass, 43.5s | fail, 80.3s | Hermes misses one README replacement while reporting success |
+
+Comparison harness notes:
+
+- Hermes must run with proxy variables cleared for local LM Studio; otherwise the OpenAI SDK/httpx follows `HTTP_PROXY`.
+- Hermes must run through the benchmark non-streaming wrapper for this LM Studio setup; its default streaming path hangs instead of failing fast.
+- Hermes needs per-case minimal toolsets on this 4096-context local model because its richer tool schemas can exceed the model context before the first turn.
+
 RISC-V static release target:
 
 ```sh
