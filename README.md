@@ -7,7 +7,7 @@ Studio and other local inference servers.
 The implementation is intentionally conservative for RISC-V deployment:
 
 - single Rust binary at runtime
-- bundled SQLite state store at `.shadow/shadow.db`
+- bundled SQLite memory/session store at `.shadow/shadow.db`
 - plain HTTP client implemented on `std::net::TcpStream`
 - no OpenSSL or system TLS dependency
 - tool loop compatible with OpenAI-style `tools` and `tool_calls`
@@ -49,7 +49,7 @@ Core tool families currently include:
 - file edits: `read_file`, `read_multiple_files`, `write_file`, `edit_file`, `multi_edit`, `trash_file`, `restore_file`
 - terminal harness: `run_command`, `run_shell_command`, `start_process`, `process_status`, `process_output`, `stop_process`
 - agent state: `todo`, `think`, `snapshot`, `finish`
-- self-improvement: `memory`, `session_search`, `list_skills`, `use_skill`, `evolve_skill`
+- self-improvement: `memory` (importance/use/prune), `session_search`, `list_skills`, `use_skill`, `evolve_skill`
 - web text fetch: `fetch_url`
 
 The local development baseline is:

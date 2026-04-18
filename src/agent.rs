@@ -25,7 +25,8 @@ Keep your final answer concise: summarize what changed, what was verified, and
 any remaining risks.
 
 When the task is complete and verified, call finish with the final answer
-instead of doing extra investigation."#;
+instead of doing extra investigation. Do not end with a promise like "I'll do
+this"; either perform the requested tool actions or report a concrete result."#;
 
 #[derive(Debug)]
 pub struct Agent {
@@ -54,7 +55,7 @@ impl Agent {
         let db = ShadowDb::open(&config.workdir)?;
         let boot_context = tools.boot_context(&config.task);
         let messages = if let Some(resume_id) = config.resume_session_id.as_ref() {
-            let mut loaded = db.load_messages(resume_id)?;
+            let mut loaded = db.load_resume_messages(resume_id, 12)?;
             if loaded.is_empty() {
                 return Err(format!("session not found or has no messages: {resume_id}"));
             }
@@ -121,6 +122,12 @@ impl Agent {
                 if last_answer.trim().is_empty() {
                     self.messages.push(Message::user(
                         "Your response was empty. Continue the task and provide a concise final answer.",
+                    ));
+                    continue;
+                }
+                if looks_like_unfinished_promise(&last_answer) {
+                    self.messages.push(Message::user(
+                        "That was only a promise to act. Continue now by performing the requested tool actions, then call finish with concrete results.",
                     ));
                     continue;
                 }
@@ -198,6 +205,12 @@ impl Agent {
             } else {
                 Some(last_answer.as_str())
             },
+            Some(&session_summary(
+                &self.config.task,
+                outcome,
+                &last_answer,
+                &self.stats,
+            )),
             &self.messages,
             &self.stats,
         )?;
@@ -267,6 +280,52 @@ impl Agent {
             eprintln!("[shadow-agent] {msg}");
         }
     }
+}
+
+fn looks_like_unfinished_promise(answer: &str) -> bool {
+    let text = answer.trim().to_ascii_lowercase();
+    let promise = [
+        "i'll ",
+        "i will ",
+        "let me ",
+        "i can ",
+        "i'm going to ",
+        "i’ll ",
+    ];
+    let concrete = [
+        "completed",
+        "done",
+        "verified",
+        "created",
+        "updated",
+        "saved",
+        "wrote",
+        "fixed",
+    ];
+    promise.iter().any(|p| text.contains(p)) && !concrete.iter().any(|c| text.contains(c))
+}
+
+fn session_summary(task: &str, outcome: &str, answer: &str, stats: &RunStats) -> String {
+    let tools = stats
+        .tool_calls_by_name
+        .keys()
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut summary = format!(
+        "task: {}\noutcome: {}\nturns: {}\ntools: {}",
+        task.chars().take(500).collect::<String>(),
+        outcome,
+        stats.turns,
+        if tools.is_empty() { "none" } else { &tools }
+    );
+    if !answer.trim().is_empty() {
+        summary.push_str(&format!(
+            "\nanswer: {}",
+            answer.trim().chars().take(1000).collect::<String>()
+        ));
+    }
+    summary
 }
 
 #[cfg(test)]

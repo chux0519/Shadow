@@ -235,15 +235,44 @@ def verify_session_resume(workspace: Path) -> dict:
     db_path = workspace / ".shadow/shadow.db"
     session_count = 0
     message_count = 0
+    summary = ""
     if db_path.exists():
         with sqlite3.connect(db_path) as conn:
+            row = conn.execute("select summary from sessions where id = 'bench_resume'").fetchone()
+            summary = row[0] if row and row[0] else ""
             session_count = conn.execute("select count(*) from sessions where id = 'bench_resume'").fetchone()[0]
             message_count = conn.execute("select count(*) from messages where session_id = 'bench_resume'").fetchone()[0]
     return {
-        "passed": codename == "ORCHID-7" and session_count == 1 and message_count > 0,
+        "passed": codename == "ORCHID-7" and session_count == 1 and message_count > 0 and "ORCHID-7" in summary,
         "codename": codename,
         "session_count": session_count,
         "message_count": message_count,
+        "summary_contains_codename": "ORCHID-7" in summary,
+    }
+
+
+def setup_memory_priority(workspace: Path) -> None:
+    write(workspace / "README.md", "Memory priority benchmark workspace.\n")
+
+
+def verify_memory_priority(workspace: Path) -> dict:
+    db_path = workspace / ".shadow/shadow.db"
+    rows = []
+    if db_path.exists():
+        with sqlite3.connect(db_path) as conn:
+            rows = conn.execute(
+                "select text, importance, use_count from memory order by importance desc, use_count desc, updated_ms desc"
+            ).fetchall()
+    texts = [row[0] for row in rows]
+    has_critical = any("deployment target is riscv64" in text.lower() for text in texts)
+    has_low = any("temporary lunch note" in text.lower() for text in texts)
+    critical_used = any("deployment target is riscv64" in text.lower() and row[2] > 0 for row in rows for text in [row[0]])
+    return {
+        "passed": has_critical and not has_low and critical_used,
+        "rows": rows,
+        "has_critical": has_critical,
+        "has_low": has_low,
+        "critical_used": critical_used,
     }
 
 
@@ -311,6 +340,19 @@ CASES = [
         verify=verify_session_resume,
         prompt="",
         max_iters=18,
+    ),
+    Case(
+        name="memory_priority",
+        setup=setup_memory_priority,
+        verify=verify_memory_priority,
+        prompt=(
+            "You must use the memory tool for every step. First call memory remember for "
+            "'temporary lunch note' with importance 1 and kind note. Then call memory remember "
+            "for 'deployment target is riscv64 static musl' with importance 5 and kind rule. "
+            "Then call memory recall with query 'deployment target'. Then call memory prune "
+            "with keep 1. Then call finish with the recalled deployment target."
+        ),
+        max_iters=24,
     ),
 ]
 

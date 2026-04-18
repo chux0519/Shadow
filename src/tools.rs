@@ -878,11 +878,16 @@ impl ToolRuntime {
                     .unwrap_or("")
                     .trim();
                 let tags = arg_str(args, "tags").unwrap_or("").trim();
+                let kind = arg_str(args, "kind").unwrap_or("note").trim();
+                let importance = args.get("importance").and_then(Value::as_i64).unwrap_or(3);
                 if text.is_empty() {
                     return "error: text is required for memory remember".into();
                 }
-                match self.append_memory(text, tags) {
-                    Ok(()) => "memory saved".into(),
+                match self.append_memory(text, tags, kind, importance) {
+                    Ok(()) => {
+                        "memory saved. Continue with any requested recall, prune, or finish action."
+                            .into()
+                    }
                     Err(e) => format!("error: failed to save memory: {e}"),
                 }
             }
@@ -915,6 +920,13 @@ impl ToolRuntime {
                 match self.forget_memory(needle) {
                     Ok(n) => format!("memory forgotten: {n}"),
                     Err(e) => format!("error: failed to forget memory: {e}"),
+                }
+            }
+            "prune" => {
+                let keep = arg_usize(args, "keep").unwrap_or(200).clamp(1, 10_000);
+                match self.prune_memory(keep) {
+                    Ok(n) => format!("memory pruned: {n} removed"),
+                    Err(e) => format!("error: failed to prune memory: {e}"),
                 }
             }
             other => format!("error: unknown memory action {other:?}"),
@@ -1497,10 +1509,18 @@ impl ToolRuntime {
             .join("\n")
     }
 
-    fn append_memory(&self, text: &str, tags: &str) -> Result<(), String> {
+    fn append_memory(
+        &self,
+        text: &str,
+        tags: &str,
+        kind: &str,
+        importance: i64,
+    ) -> Result<(), String> {
         ShadowDb::open(&self.base_dir)?.remember(
             &text.replace('\n', " "),
             tags,
+            kind,
+            importance,
             self.session_id.as_deref(),
         )
     }
@@ -1518,6 +1538,10 @@ impl ToolRuntime {
 
     fn forget_memory(&self, needle: &str) -> Result<usize, String> {
         ShadowDb::open(&self.base_dir)?.forget_memory(needle)
+    }
+
+    fn prune_memory(&self, keep: usize) -> Result<usize, String> {
+        ShadowDb::open(&self.base_dir)?.prune_memory(keep)
     }
 
     fn skill_catalog(&self, limit: usize) -> String {
@@ -1728,9 +1752,9 @@ fn base_tool_schemas() -> Vec<Value> {
         ),
         schema(
             "memory",
-            "Persist or recall durable SQLite project memory. Actions: remember, recall, list, forget.",
+            "Persist or recall durable SQLite project memory. Actions: remember, recall, list, forget, prune.",
             json!({
-                "type":"object","properties":{"action":{"type":"string"},"text":{"type":"string"},"memory":{"type":"string"},"query":{"type":"string"},"tags":{"type":"string"}},"required":["action"]
+                "type":"object","properties":{"action":{"type":"string"},"text":{"type":"string"},"memory":{"type":"string"},"query":{"type":"string"},"tags":{"type":"string"},"kind":{"type":"string","default":"note"},"importance":{"type":"integer","default":3},"keep":{"type":"integer","default":200}},"required":["action"]
             }),
         ),
         schema(

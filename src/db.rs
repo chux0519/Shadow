@@ -23,6 +23,17 @@ pub struct SessionRow {
     pub task: String,
     pub model: String,
     pub outcome: String,
+    pub summary: Option<String>,
+}
+
+#[derive(Debug)]
+struct MemoryCandidate {
+    id: String,
+    text: String,
+    importance: i64,
+    use_count: i64,
+    updated_ms: i64,
+    created_ms: i64,
 }
 
 impl ShadowDb {
@@ -51,7 +62,12 @@ impl ShadowDb {
             CREATE TABLE IF NOT EXISTS memory (
                 id TEXT PRIMARY KEY,
                 created_ms INTEGER NOT NULL,
+                updated_ms INTEGER NOT NULL DEFAULT 0,
                 scope TEXT NOT NULL DEFAULT 'project',
+                kind TEXT NOT NULL DEFAULT 'note',
+                importance INTEGER NOT NULL DEFAULT 3,
+                use_count INTEGER NOT NULL DEFAULT 0,
+                last_used_ms INTEGER,
                 tags TEXT NOT NULL DEFAULT '',
                 text TEXT NOT NULL,
                 source_session TEXT
@@ -66,7 +82,8 @@ impl ShadowDb {
                 task TEXT NOT NULL,
                 model TEXT NOT NULL,
                 outcome TEXT NOT NULL,
-                answer TEXT
+                answer TEXT,
+                summary TEXT
             );
             CREATE INDEX IF NOT EXISTS idx_sessions_updated ON sessions(updated_ms DESC);
 
@@ -95,6 +112,12 @@ impl ShadowDb {
             "#,
         )
         .map_err(|e| format!("failed to init sqlite schema: {e}"))?;
+        ensure_column(&conn, "memory", "updated_ms", "INTEGER NOT NULL DEFAULT 0")?;
+        ensure_column(&conn, "memory", "kind", "TEXT NOT NULL DEFAULT 'note'")?;
+        ensure_column(&conn, "memory", "importance", "INTEGER NOT NULL DEFAULT 3")?;
+        ensure_column(&conn, "memory", "use_count", "INTEGER NOT NULL DEFAULT 0")?;
+        ensure_column(&conn, "memory", "last_used_ms", "INTEGER")?;
+        ensure_column(&conn, "sessions", "summary", "TEXT")?;
         Ok(())
     }
 
@@ -102,13 +125,16 @@ impl ShadowDb {
         &self,
         text: &str,
         tags: &str,
+        kind: &str,
+        importance: i64,
         source_session: Option<&str>,
     ) -> Result<(), String> {
         let conn = self.connect()?;
         let id = format!("mem_{}", now_millis());
+        let now = now_millis();
         conn.execute(
-            "INSERT INTO memory(id, created_ms, scope, tags, text, source_session) VALUES (?1, ?2, 'project', ?3, ?4, ?5)",
-            params![id, now_millis(), tags, text, source_session],
+            "INSERT INTO memory(id, created_ms, updated_ms, scope, kind, importance, tags, text, source_session) VALUES (?1, ?2, ?2, 'project', ?3, ?4, ?5, ?6, ?7)",
+            params![id, now, kind, importance.clamp(1, 5), tags, text, source_session],
         )
         .map_err(|e| format!("failed to insert memory: {e}"))?;
         Ok(())
@@ -117,7 +143,7 @@ impl ShadowDb {
     pub fn list_memory(&self, limit: usize) -> Result<Vec<String>, String> {
         let conn = self.connect()?;
         let mut stmt = conn
-            .prepare("SELECT text FROM memory ORDER BY created_ms DESC LIMIT ?1")
+            .prepare("SELECT text FROM memory ORDER BY importance DESC, updated_ms DESC, created_ms DESC LIMIT ?1")
             .map_err(|e| format!("failed to query memory: {e}"))?;
         let rows = stmt
             .query_map(params![limit as i64], |row| row.get::<_, String>(0))
@@ -126,26 +152,71 @@ impl ShadowDb {
     }
 
     pub fn recall_memory(&self, query: &str, limit: usize) -> Result<Vec<String>, String> {
-        let entries = self.list_memory(1000)?;
+        let conn = self.connect()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, text, importance, use_count, updated_ms, created_ms FROM memory LIMIT 1000",
+            )
+            .map_err(|e| format!("failed to query memory candidates: {e}"))?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(MemoryCandidate {
+                    id: row.get(0)?,
+                    text: row.get(1)?,
+                    importance: row.get(2)?,
+                    use_count: row.get(3)?,
+                    updated_ms: row.get(4)?,
+                    created_ms: row.get(5)?,
+                })
+            })
+            .map_err(|e| format!("failed to read memory candidates: {e}"))?;
+        let entries = collect_rows(rows)?;
         let query_terms = terms(query);
         let mut scored = entries
             .into_iter()
-            .map(|text| {
-                let text_terms = terms(&text);
-                let score = query_terms
+            .map(|entry| {
+                let text_terms = terms(&entry.text);
+                let lexical = query_terms
                     .iter()
                     .filter(|term| text_terms.contains(*term))
-                    .count();
-                (score, text)
+                    .count() as i64;
+                let recency = entry.updated_ms.max(entry.created_ms) / 3_600_000;
+                let score = lexical * 10_000
+                    + entry.importance * 1_000
+                    + entry.use_count * 100
+                    + recency.rem_euclid(100);
+                (lexical, score, entry)
             })
-            .filter(|(score, _)| *score > 0 || query_terms.is_empty())
+            .filter(|(lexical, _, _)| *lexical > 0 || query_terms.is_empty())
             .collect::<Vec<_>>();
-        scored.sort_by(|a, b| b.0.cmp(&a.0));
-        Ok(scored
+        scored.sort_by(|a, b| b.1.cmp(&a.1));
+        let selected = scored
             .into_iter()
             .take(limit)
-            .map(|(_, text)| text)
-            .collect())
+            .map(|(_, _, entry)| entry)
+            .collect::<Vec<_>>();
+        self.mark_memory_used(&selected)?;
+        Ok(selected.into_iter().map(|entry| entry.text).collect())
+    }
+
+    fn mark_memory_used(&self, recalled: &[MemoryCandidate]) -> Result<(), String> {
+        if recalled.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.connect()?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| format!("failed to start memory usage tx: {e}"))?;
+        let now = now_millis();
+        for entry in recalled {
+            tx.execute(
+                "UPDATE memory SET use_count = use_count + 1, last_used_ms = ?1, updated_ms = ?1 WHERE id = ?2",
+                params![now, entry.id],
+            )
+            .map_err(|e| format!("failed to update memory usage: {e}"))?;
+        }
+        tx.commit()
+            .map_err(|e| format!("failed to commit memory usage: {e}"))
     }
 
     pub fn forget_memory(&self, needle: &str) -> Result<usize, String> {
@@ -158,6 +229,22 @@ impl ShadowDb {
         .map_err(|e| format!("failed to forget memory: {e}"))
     }
 
+    pub fn prune_memory(&self, keep: usize) -> Result<usize, String> {
+        let conn = self.connect()?;
+        conn.execute(
+            r#"
+            DELETE FROM memory
+            WHERE id NOT IN (
+                SELECT id FROM memory
+                ORDER BY importance DESC, use_count DESC, updated_ms DESC, created_ms DESC
+                LIMIT ?1
+            )
+            "#,
+            params![keep as i64],
+        )
+        .map_err(|e| format!("failed to prune memory: {e}"))
+    }
+
     pub fn save_session(
         &self,
         session_id: &str,
@@ -166,6 +253,7 @@ impl ShadowDb {
         model: &str,
         outcome: &str,
         answer: Option<&str>,
+        summary: Option<&str>,
         messages: &[Message],
         stats: &RunStats,
     ) -> Result<(), String> {
@@ -176,15 +264,16 @@ impl ShadowDb {
         let now = now_millis();
         tx.execute(
             r#"
-            INSERT INTO sessions(id, created_ms, updated_ms, workdir, task, model, outcome, answer)
-            VALUES (?1, ?2, ?2, ?3, ?4, ?5, ?6, ?7)
+            INSERT INTO sessions(id, created_ms, updated_ms, workdir, task, model, outcome, answer, summary)
+            VALUES (?1, ?2, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
             ON CONFLICT(id) DO UPDATE SET
                 updated_ms=excluded.updated_ms,
                 workdir=excluded.workdir,
                 task=excluded.task,
                 model=excluded.model,
                 outcome=excluded.outcome,
-                answer=excluded.answer
+                answer=excluded.answer,
+                summary=excluded.summary
             "#,
             params![
                 session_id,
@@ -193,7 +282,8 @@ impl ShadowDb {
                 task,
                 model,
                 outcome,
-                answer
+                answer,
+                summary
             ],
         )
         .map_err(|e| format!("failed to upsert session: {e}"))?;
@@ -275,11 +365,47 @@ impl ShadowDb {
         collect_rows(rows)
     }
 
+    pub fn load_resume_messages(
+        &self,
+        session_id: &str,
+        tail: usize,
+    ) -> Result<Vec<Message>, String> {
+        let all = self.load_messages(session_id)?;
+        if all.len() <= tail + 1 {
+            return Ok(all);
+        }
+        let summary = self.session_summary(session_id)?;
+        let mut out = Vec::new();
+        if let Some(system) = all.iter().find(|m| m.role == "system").cloned() {
+            out.push(system);
+        }
+        if let Some(summary) = summary {
+            out.push(Message::system(format!(
+                "[RESUMED SESSION SUMMARY - REFERENCE ONLY]\n{summary}"
+            )));
+        }
+        let start = all.len().saturating_sub(tail);
+        out.extend(all[start..].iter().cloned());
+        Ok(out)
+    }
+
+    pub fn session_summary(&self, session_id: &str) -> Result<Option<String>, String> {
+        let conn = self.connect()?;
+        conn.query_row(
+            "SELECT summary FROM sessions WHERE id = ?1",
+            params![session_id],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .optional()
+        .map(|v| v.flatten())
+        .map_err(|e| format!("failed to load session summary: {e}"))
+    }
+
     pub fn list_sessions(&self, limit: usize) -> Result<Vec<SessionRow>, String> {
         let conn = self.connect()?;
         let mut stmt = conn
             .prepare(
-                "SELECT id, updated_ms, task, model, outcome FROM sessions ORDER BY updated_ms DESC LIMIT ?1",
+                "SELECT id, updated_ms, task, model, outcome, summary FROM sessions ORDER BY updated_ms DESC LIMIT ?1",
             )
             .map_err(|e| format!("failed to prepare sessions query: {e}"))?;
         let rows = stmt
@@ -290,6 +416,7 @@ impl ShadowDb {
                     task: row.get(2)?,
                     model: row.get(3)?,
                     outcome: row.get(4)?,
+                    summary: row.get(5)?,
                 })
             })
             .map_err(|e| format!("failed to read sessions: {e}"))?;
@@ -302,10 +429,10 @@ impl ShadowDb {
         let mut stmt = conn
             .prepare(
                 r#"
-                SELECT DISTINCT s.id, s.updated_ms, s.outcome, s.task
+                SELECT DISTINCT s.id, s.updated_ms, s.outcome, s.task, s.summary
                 FROM sessions s
                 LEFT JOIN messages m ON m.session_id = s.id
-                WHERE s.task LIKE ?1 OR s.answer LIKE ?1 OR m.content LIKE ?1
+                WHERE s.task LIKE ?1 OR s.answer LIKE ?1 OR s.summary LIKE ?1 OR m.content LIKE ?1
                 ORDER BY s.updated_ms DESC
                 LIMIT ?2
                 "#,
@@ -314,11 +441,14 @@ impl ShadowDb {
         let rows = stmt
             .query_map(params![pattern, limit as i64], |row| {
                 Ok(format!(
-                    "{} [{}] {} - {}",
+                    "{} [{}] {} - {}{}",
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(2)?,
                     row.get::<_, i64>(1)?,
-                    row.get::<_, String>(3)?
+                    row.get::<_, String>(3)?,
+                    row.get::<_, Option<String>>(4)?
+                        .map(|s| format!(" | {s}"))
+                        .unwrap_or_default()
                 ))
             })
             .map_err(|e| format!("failed to search sessions: {e}"))?;
@@ -343,6 +473,30 @@ fn collect_rows<T>(
 ) -> Result<Vec<T>, String> {
     rows.collect::<rusqlite::Result<Vec<_>>>()
         .map_err(|e| format!("failed to collect sqlite rows: {e}"))
+}
+
+fn ensure_column(
+    conn: &Connection,
+    table: &str,
+    column: &str,
+    definition: &str,
+) -> Result<(), String> {
+    let mut stmt = conn
+        .prepare(&format!("PRAGMA table_info({table})"))
+        .map_err(|e| format!("failed to inspect table {table}: {e}"))?;
+    let rows = stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(|e| format!("failed to read columns for {table}: {e}"))?;
+    let columns = collect_rows(rows)?;
+    if columns.iter().any(|name| name == column) {
+        return Ok(());
+    }
+    conn.execute(
+        &format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"),
+        [],
+    )
+    .map_err(|e| format!("failed to add column {table}.{column}: {e}"))?;
+    Ok(())
 }
 
 pub fn new_session_id() -> String {
@@ -384,7 +538,7 @@ mod tests {
     fn stores_and_recalls_memory() {
         let dir = temp_dir();
         let db = ShadowDb::open(&dir).unwrap();
-        db.remember("Prefer uv run for Python", "python", Some("s1"))
+        db.remember("Prefer uv run for Python", "python", "rule", 5, Some("s1"))
             .unwrap();
         let recalled = db.recall_memory("python uv", 5).unwrap();
         assert_eq!(recalled, vec!["Prefer uv run for Python"]);
@@ -403,6 +557,7 @@ mod tests {
             "model",
             "success",
             Some("done"),
+            Some("summary hello"),
             &messages,
             &RunStats::default(),
         )
@@ -414,6 +569,41 @@ mod tests {
         assert_eq!(loaded[1].content.as_deref(), Some("hello"));
         let found = db.search_sessions("hello", 10).unwrap();
         assert_eq!(found.len(), 1);
+        assert_eq!(
+            db.session_summary("s1").unwrap().as_deref(),
+            Some("summary hello")
+        );
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn prunes_low_priority_memory() {
+        let dir = temp_dir();
+        let db = ShadowDb::open(&dir).unwrap();
+        db.remember("low value", "", "note", 1, None).unwrap();
+        db.remember("critical rule", "", "rule", 5, None).unwrap();
+        assert_eq!(db.prune_memory(1).unwrap(), 1);
+        let items = db.list_memory(10).unwrap();
+        assert_eq!(items, vec!["critical rule"]);
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn recall_prefers_importance_when_lexical_ties() {
+        let dir = temp_dir();
+        let db = ShadowDb::open(&dir).unwrap();
+        db.remember("deploy target maybe wasm", "deploy", "note", 1, None)
+            .unwrap();
+        db.remember(
+            "deploy target riscv64 static musl",
+            "deploy",
+            "rule",
+            5,
+            None,
+        )
+        .unwrap();
+        let recalled = db.recall_memory("deploy target", 1).unwrap();
+        assert_eq!(recalled, vec!["deploy target riscv64 static musl"]);
         fs::remove_dir_all(dir).ok();
     }
 }
