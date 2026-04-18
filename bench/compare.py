@@ -497,7 +497,7 @@ CASES = [
         verify=verify_background_process_io,
         prompt=(
             "Use the managed background process tools to start ./server.sh. "
-            "Wait until process_output shows stdout contains server-ready and stderr contains booting, "
+            "Use wait_process_output to wait for stderr containing booting and stdout containing server-ready, "
             "then stop the process. Verify with process_status or process_output before finish."
         ),
         max_iters=28,

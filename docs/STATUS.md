@@ -17,19 +17,19 @@ Latest Shadow benchmark result on LM Studio `qwen3.5-9b`:
 
 | Case | Result | Purpose |
 | --- | --- | --- |
-| `rust_bugfix` | pass, 35.8s | edit code and validate with `cargo test --quiet` |
-| `memory_skill` | pass, 24.9s | persist memory and evolve a reusable skill |
-| `recoverable_remove` | pass, 18.1s | move files to trash without permanent delete |
-| `background_process` | pass, 14.2s | start, inspect, and stop a managed background process |
-| `background_process_io` | pass, 28.9s | capture delayed stdout and stderr from a managed process, then stop it |
-| `multi_edit_refactor` | pass, 43.2s | coordinated exact edits across multiple files |
-| `edit_verification_repair` | pass, 65.0s | read back edited files and repair missed stale values before finish |
-| `session_resume` | pass, 20.4s | save SQLite session history and continue with `--resume` |
-| `memory_priority` | pass, 20.0s | rank memory by relevance/importance/use and prune low-value entries |
-| `long_session_resume_compaction` | pass, 32.1s | resume after a longer session using summary and recent transcript |
-| `session_search` | pass, 31.2s | find a fact saved in another SQLite session |
+| `rust_bugfix` | pass, 27.5s | edit code and validate with `cargo test --quiet` |
+| `memory_skill` | pass, 78.3s | persist memory and evolve a reusable skill |
+| `recoverable_remove` | pass, 19.8s | move files to trash without permanent delete |
+| `background_process` | pass, 13.0s | start, inspect, and stop a managed background process |
+| `background_process_io` | pass, 18.0s | capture delayed stdout and stderr from a managed process with `wait_process_output`, then stop it |
+| `multi_edit_refactor` | pass, 48.5s | coordinated exact edits across multiple files |
+| `edit_verification_repair` | pass, 101.3s | read back edited files and repair missed stale values before finish |
+| `session_resume` | pass, 21.7s | save SQLite session history and continue with `--resume` |
+| `memory_priority` | pass, 18.0s | rank memory by relevance/importance/use and prune low-value entries |
+| `long_session_resume_compaction` | pass, 33.2s | resume after a longer session using summary and recent transcript |
+| `session_search` | pass, 31.5s | find a fact saved in another SQLite session |
 
-Full run: `11/11 passed`, `0 timed out`, `333.8s`.
+Full run: `11/11 passed`, `0 timed out`, `410.8s`.
 
 Latest Hermes comparison on the same LM Studio endpoint:
 
@@ -73,7 +73,7 @@ Current RISC-V binary size: about `3.0M`.
 - workspace status, file status, grep, outline, file reads, multi-file reads
 - exact file edits, batch exact edits, full writes, safe trash, restore from trash
 - command execution with timeout
-- managed background processes with stdout/stderr logs
+- managed background processes with stdout/stderr logs and pattern waits
 - todo, thought scratchpad, snapshots, explicit finish tool
 - durable SQLite project memory with importance, usage tracking, and pruning
 - SQLite session save, list, resume, and search tool

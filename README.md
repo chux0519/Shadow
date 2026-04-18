@@ -47,7 +47,7 @@ Core tool families currently include:
 
 - workspace inspection: `workspace_status`, `file_status`, `list_files`, `grep`, `outline`
 - file edits: `read_file`, `read_multiple_files`, `write_file`, `edit_file`, `multi_edit`, `trash_file`, `restore_file`
-- terminal harness: `run_command`, `run_shell_command`, `start_process`, `process_status`, `process_output`, `stop_process`
+- terminal harness: `run_command`, `run_shell_command`, `start_process`, `process_status`, `process_output`, `wait_process_output`, `stop_process`
 - agent state: `todo`, `think`, `snapshot`, `finish`
 - self-improvement: `memory` (importance/use/prune), `session_search`, `list_skills`, `use_skill`, `evolve_skill`
 - web text fetch: `fetch_url`

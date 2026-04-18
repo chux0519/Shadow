@@ -150,6 +150,7 @@ impl ToolRuntime {
                 arg_str(args, "id").unwrap_or(""),
                 arg_usize(args, "tail_bytes").unwrap_or(8000),
             ),
+            "wait_process_output" => self.wait_process_output(args),
             "stop_process" => self.stop_process(arg_str(args, "id").unwrap_or("")),
             _ => format!("error: unknown tool {name}"),
         }
@@ -1334,6 +1335,83 @@ impl ToolRuntime {
         out
     }
 
+    fn wait_process_output(&mut self, args: &Value) -> String {
+        let id = arg_str(args, "id").unwrap_or("");
+        let pattern = arg_str(args, "pattern").unwrap_or("");
+        if id.is_empty() {
+            return "error: id is required".into();
+        }
+        if pattern.is_empty() {
+            return "error: pattern is required".into();
+        }
+        let stream = arg_str(args, "stream").unwrap_or("both");
+        if !matches!(stream, "stdout" | "stderr" | "both") {
+            return "error: stream must be stdout, stderr, or both".into();
+        }
+        let timeout_ms = arg_usize(args, "timeout_ms")
+            .unwrap_or(10_000)
+            .clamp(100, 120_000) as u128;
+        let timeout_ns = timeout_ms.saturating_mul(1_000_000);
+        let tail_bytes = arg_usize(args, "tail_bytes")
+            .unwrap_or(8000)
+            .clamp(100, 50_000);
+
+        let Some(proc) = self.processes.get_mut(id) else {
+            return format!("error: process not found: {id}");
+        };
+        let start = now_millis();
+        let mut matched_stream = "";
+        let mut exited = None;
+        loop {
+            if stream == "stdout" || stream == "both" {
+                let stdout = read_tail_lossy(&proc.stdout_path, tail_bytes);
+                if stdout.contains(pattern) {
+                    matched_stream = "stdout";
+                    break;
+                }
+            }
+            if stream == "stderr" || stream == "both" {
+                let stderr = read_tail_lossy(&proc.stderr_path, tail_bytes);
+                if stderr.contains(pattern) {
+                    matched_stream = "stderr";
+                    break;
+                }
+            }
+            if proc.exit_code.is_none() {
+                match proc.child.try_wait() {
+                    Ok(Some(status)) => proc.exit_code = Some(status.code().unwrap_or(-1)),
+                    Ok(None) => {}
+                    Err(_) => proc.exit_code = Some(-1),
+                }
+            }
+            if proc.exit_code.is_some() {
+                exited = proc.exit_code;
+                break;
+            }
+            if now_millis().saturating_sub(start) >= timeout_ns {
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+
+        let elapsed_ms = now_millis().saturating_sub(start) / 1_000_000;
+        let stdout = read_tail_lossy(&proc.stdout_path, tail_bytes);
+        let stderr = read_tail_lossy(&proc.stderr_path, tail_bytes);
+        let status = if !matched_stream.is_empty() {
+            format!("matched {matched_stream}")
+        } else if let Some(code) = exited {
+            format!("exited({code}) before match")
+        } else {
+            "timed out before match".into()
+        };
+        let mut out =
+            format!("{id}: {status} pattern={pattern:?} elapsed_ms={elapsed_ms}\nstdout:\n");
+        push_limited(&mut out, &stdout);
+        push_limited(&mut out, "\nstderr:\n");
+        push_limited(&mut out, &stderr);
+        out
+    }
+
     fn stop_process(&mut self, id: &str) -> String {
         let Some(mut proc) = self.processes.remove(id) else {
             return format!("error: process not found: {id}");
@@ -1836,6 +1914,13 @@ fn base_tool_schemas() -> Vec<Value> {
             "Read stdout/stderr tail for a managed background process.",
             json!({
                 "type":"object","properties":{"id":{"type":"string"},"tail_bytes":{"type":"integer","default":8000}},"required":["id"]
+            }),
+        ),
+        schema(
+            "wait_process_output",
+            "Wait until stdout/stderr for a managed background process contains a pattern, or until timeout/exit.",
+            json!({
+                "type":"object","properties":{"id":{"type":"string"},"pattern":{"type":"string"},"stream":{"type":"string","enum":["stdout","stderr","both"],"default":"both"},"timeout_ms":{"type":"integer","default":10000},"tail_bytes":{"type":"integer","default":8000}},"required":["id","pattern"]
             }),
         ),
         schema(
@@ -2496,6 +2581,32 @@ mod tests {
         assert!(output.contains("ready"));
         let status = rt.dispatch("process_status", &json!({"id":"p1"}), 0);
         assert!(status.contains("running"));
+        let stopped = rt.dispatch("stop_process", &json!({"id":"p1"}), 0);
+        assert!(stopped.contains("p1:"));
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn waits_for_background_process_output_pattern() {
+        let (mut rt, dir) = runtime();
+        let started = rt.dispatch(
+            "start_process",
+            &json!({"command":["sh","-c","echo booting >&2; sleep 1; echo ready; sleep 5"],"label":"server"}),
+            0,
+        );
+        assert!(started.contains("started process p1"));
+        let stderr = rt.dispatch(
+            "wait_process_output",
+            &json!({"id":"p1","pattern":"booting","stream":"stderr","timeout_ms":2000}),
+            0,
+        );
+        assert!(stderr.contains("matched stderr"), "{stderr}");
+        let stdout = rt.dispatch(
+            "wait_process_output",
+            &json!({"id":"p1","pattern":"ready","stream":"stdout","timeout_ms":3000}),
+            0,
+        );
+        assert!(stdout.contains("matched stdout"), "{stdout}");
         let stopped = rt.dispatch("stop_process", &json!({"id":"p1"}), 0);
         assert!(stopped.contains("p1:"));
         fs::remove_dir_all(dir).ok();
