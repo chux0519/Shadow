@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 
 use crate::{
     config::{CommandsPolicy, FilesPolicy},
+    db::ShadowDb,
     http,
 };
 
@@ -58,6 +59,7 @@ pub struct ToolRuntime {
     final_answer: Option<String>,
     processes: HashMap<String, ManagedProcess>,
     next_process_id: usize,
+    session_id: Option<String>,
 }
 
 impl ToolRuntime {
@@ -66,6 +68,7 @@ impl ToolRuntime {
         files_policy: FilesPolicy,
         commands_policy: CommandsPolicy,
         read_guard: bool,
+        session_id: Option<String>,
     ) -> Self {
         let skill_dirs = default_skill_dirs(&base_dir);
         Self {
@@ -83,6 +86,7 @@ impl ToolRuntime {
             final_answer: None,
             processes: HashMap::new(),
             next_process_id: 1,
+            session_id,
         }
     }
 
@@ -131,6 +135,7 @@ impl ToolRuntime {
             "think" => self.think(args),
             "todo" => self.todo(args),
             "memory" => self.memory(args),
+            "session_search" => self.session_search(args),
             "list_skills" => self.list_skills(),
             "use_skill" => self.use_skill(arg_str(args, "name").unwrap_or("")),
             "evolve_skill" => self.evolve_skill(args),
@@ -184,14 +189,7 @@ impl ToolRuntime {
     fn workspace_status(&mut self) -> String {
         let mut out = format!("workspace: {}\n", self.base_dir.display());
         let skill_count = self.discover_skills().len();
-        let memory_lines = fs::read_to_string(self.memory_path())
-            .map(|content| {
-                content
-                    .lines()
-                    .filter(|line| !line.trim().is_empty())
-                    .count()
-            })
-            .unwrap_or(0);
+        let memory_lines = self.list_memory(1000).map(|items| items.len()).unwrap_or(0);
         push_limited(
             &mut out,
             &format!("skills: {skill_count}\nmemory_entries: {memory_lines}\n"),
@@ -879,10 +877,11 @@ impl ToolRuntime {
                     .or_else(|| arg_str(args, "memory"))
                     .unwrap_or("")
                     .trim();
+                let tags = arg_str(args, "tags").unwrap_or("").trim();
                 if text.is_empty() {
                     return "error: text is required for memory remember".into();
                 }
-                match self.append_memory(text) {
+                match self.append_memory(text, tags) {
                     Ok(()) => "memory saved".into(),
                     Err(e) => format!("error: failed to save memory: {e}"),
                 }
@@ -896,9 +895,27 @@ impl ToolRuntime {
                     recalled
                 }
             }
-            "list" => {
-                let path = self.memory_path();
-                fs::read_to_string(path).unwrap_or_else(|_| "No memory yet.".into())
+            "list" => match self.list_memory(200) {
+                Ok(items) if items.is_empty() => "No memory yet.".into(),
+                Ok(items) => items
+                    .into_iter()
+                    .map(|item| format!("- {item}"))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                Err(e) => format!("error: failed to list memory: {e}"),
+            },
+            "forget" => {
+                let needle = arg_str(args, "query")
+                    .or_else(|| arg_str(args, "text"))
+                    .unwrap_or("")
+                    .trim();
+                if needle.is_empty() {
+                    return "error: query or text is required for memory forget".into();
+                }
+                match self.forget_memory(needle) {
+                    Ok(n) => format!("memory forgotten: {n}"),
+                    Err(e) => format!("error: failed to forget memory: {e}"),
+                }
             }
             other => format!("error: unknown memory action {other:?}"),
         }
@@ -910,6 +927,19 @@ impl ToolRuntime {
             "No skills found. Create one with evolve_skill.".into()
         } else {
             catalog
+        }
+    }
+
+    fn session_search(&self, args: &Value) -> String {
+        let query = arg_str(args, "query").unwrap_or("").trim();
+        if query.is_empty() {
+            return "error: query is required".into();
+        }
+        let limit = arg_usize(args, "limit").unwrap_or(10).clamp(1, 50);
+        match ShadowDb::open(&self.base_dir).and_then(|db| db.search_sessions(query, limit)) {
+            Ok(rows) if rows.is_empty() => "No matching sessions found.".into(),
+            Ok(rows) => rows.join("\n"),
+            Err(e) => format!("error: failed to search sessions: {e}"),
         }
     }
 
@@ -1467,52 +1497,27 @@ impl ToolRuntime {
             .join("\n")
     }
 
-    fn memory_path(&self) -> PathBuf {
-        self.base_dir
-            .join(".shadow")
-            .join("memory")
-            .join("MEMORY.md")
-    }
-
-    fn append_memory(&self, text: &str) -> std::io::Result<()> {
-        let path = self.memory_path();
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let mut file = fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)?;
-        use std::io::Write;
-        writeln!(file, "- {}", text.replace('\n', " "))
+    fn append_memory(&self, text: &str, tags: &str) -> Result<(), String> {
+        ShadowDb::open(&self.base_dir)?.remember(
+            &text.replace('\n', " "),
+            tags,
+            self.session_id.as_deref(),
+        )
     }
 
     fn recall_memory(&self, query: &str, limit: usize) -> String {
-        let path = self.memory_path();
-        let Ok(content) = fs::read_to_string(path) else {
-            return String::new();
-        };
-        let query_terms = terms(query);
-        let mut scored = content
-            .lines()
-            .filter(|line| !line.trim().is_empty())
-            .map(|line| {
-                let line_terms = terms(line);
-                let score = query_terms
-                    .iter()
-                    .filter(|term| line_terms.contains(*term))
-                    .count();
-                (score, line.to_string())
-            })
-            .filter(|(score, _)| *score > 0 || query_terms.is_empty())
-            .collect::<Vec<_>>();
-        scored.sort_by(|a, b| b.0.cmp(&a.0));
-        scored
-            .into_iter()
-            .take(limit)
-            .map(|(_, line)| line)
-            .collect::<Vec<_>>()
+        ShadowDb::open(&self.base_dir)
+            .and_then(|db| db.recall_memory(query, limit))
+            .unwrap_or_default()
             .join("\n")
+    }
+
+    fn list_memory(&self, limit: usize) -> Result<Vec<String>, String> {
+        ShadowDb::open(&self.base_dir)?.list_memory(limit)
+    }
+
+    fn forget_memory(&self, needle: &str) -> Result<usize, String> {
+        ShadowDb::open(&self.base_dir)?.forget_memory(needle)
     }
 
     fn skill_catalog(&self, limit: usize) -> String {
@@ -1723,9 +1728,16 @@ fn base_tool_schemas() -> Vec<Value> {
         ),
         schema(
             "memory",
-            "Persist or recall durable project memory. Actions: remember, recall, list.",
+            "Persist or recall durable SQLite project memory. Actions: remember, recall, list, forget.",
             json!({
-                "type":"object","properties":{"action":{"type":"string"},"text":{"type":"string"},"memory":{"type":"string"},"query":{"type":"string"}},"required":["action"]
+                "type":"object","properties":{"action":{"type":"string"},"text":{"type":"string"},"memory":{"type":"string"},"query":{"type":"string"},"tags":{"type":"string"}},"required":["action"]
+            }),
+        ),
+        schema(
+            "session_search",
+            "Search saved SQLite sessions by task, answer, or message content.",
+            json!({
+                "type":"object","properties":{"query":{"type":"string"},"limit":{"type":"integer","default":10}},"required":["query"]
             }),
         ),
         schema(
@@ -2189,13 +2201,6 @@ fn collect_files(root: &Path, base: &Path, out: &mut Vec<String>) {
     }
 }
 
-fn terms(text: &str) -> HashSet<String> {
-    text.split(|c: char| !c.is_alphanumeric())
-        .filter(|s| s.len() >= 3)
-        .map(|s| s.to_ascii_lowercase())
-        .collect()
-}
-
 fn slugify(text: &str) -> String {
     let mut out = String::new();
     let mut last_dash = false;
@@ -2247,7 +2252,13 @@ mod tests {
         ));
         fs::create_dir_all(&dir).unwrap();
         (
-            ToolRuntime::new(dir.clone(), FilesPolicy::Some, CommandsPolicy::All, true),
+            ToolRuntime::new(
+                dir.clone(),
+                FilesPolicy::Some,
+                CommandsPolicy::All,
+                true,
+                Some(crate::db::new_session_id()),
+            ),
             dir,
         )
     }

@@ -8,6 +8,8 @@ pub struct Args {
     pub max_iters: usize,
     pub trajectory: Option<String>,
     pub report: Option<String>,
+    pub session_id: Option<String>,
+    pub resume: Option<String>,
     pub context_chars: usize,
     pub files: Option<String>,
     pub commands: Option<String>,
@@ -15,6 +17,7 @@ pub struct Args {
     pub no_read_guard: bool,
     pub quiet: bool,
     pub list_tools: bool,
+    pub list_sessions: bool,
     pub version: bool,
 }
 
@@ -29,6 +32,8 @@ impl Args {
             max_iters: 30,
             trajectory: None,
             report: None,
+            session_id: None,
+            resume: None,
             context_chars: 220_000,
             files: None,
             commands: None,
@@ -36,6 +41,7 @@ impl Args {
             no_read_guard: false,
             quiet: false,
             list_tools: false,
+            list_sessions: false,
             version: false,
         };
 
@@ -75,6 +81,14 @@ impl Args {
                     i += 1;
                     out.report = Some(required_value(&argv, i, "--report")?);
                 }
+                "--session-id" => {
+                    i += 1;
+                    out.session_id = Some(required_value(&argv, i, "--session-id")?);
+                }
+                "--resume" => {
+                    i += 1;
+                    out.resume = Some(required_value(&argv, i, "--resume")?);
+                }
                 "--context-chars" => {
                     i += 1;
                     let raw = required_value(&argv, i, "--context-chars")?;
@@ -94,6 +108,7 @@ impl Args {
                 "--no-read-guard" => out.no_read_guard = true,
                 "--quiet" | "-q" => out.quiet = true,
                 "--list-tools" => out.list_tools = true,
+                "--list-sessions" => out.list_sessions = true,
                 "--version" | "-V" => out.version = true,
                 _ if arg.starts_with('-') => {
                     return Err(format!("unknown flag: {arg}\n\n{}", help_text()));
@@ -129,12 +144,15 @@ pub fn help_text() -> String {
        --context-chars N    Approximate context budget before cheap compaction\n\
        --trajectory PATH    Append ShareGPT-style JSONL trajectory\n\
        --report PATH        Write structured JSON telemetry report\n\
+       --session-id ID      Override generated SQLite session id\n\
+       --resume ID          Continue from a saved SQLite session\n\
        --files MODE         Filesystem policy: some, all, none\n\
        --commands MODE      Command policy: all, none, or comma whitelist\n\
        --yolo               Shorthand for --files all --commands all\n\
        --no-read-guard      Allow writing existing files before reading them\n\
        -q, --quiet          Hide progress logs\n\
        --list-tools         Print tool schemas as JSON and exit\n\
+       --list-sessions      Print recent SQLite sessions and exit\n\
        -V, --version        Print version and exit\n\
        -h, --help           Show this help\n"
         .to_string()
@@ -158,5 +176,22 @@ mod tests {
         assert_eq!(args.model.as_deref(), Some("m"));
         assert_eq!(args.max_iters, 7);
         assert_eq!(args.task.as_deref(), Some("do work"));
+    }
+
+    #[test]
+    fn parses_session_flags() {
+        let args = Args::parse(vec![
+            "--session-id".into(),
+            "s1".into(),
+            "--resume".into(),
+            "s0".into(),
+            "--list-sessions".into(),
+            "continue".into(),
+        ])
+        .unwrap();
+        assert_eq!(args.session_id.as_deref(), Some("s1"));
+        assert_eq!(args.resume.as_deref(), Some("s0"));
+        assert!(args.list_sessions);
+        assert_eq!(args.task.as_deref(), Some("continue"));
     }
 }

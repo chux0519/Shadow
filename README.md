@@ -7,6 +7,7 @@ Studio and other local inference servers.
 The implementation is intentionally conservative for RISC-V deployment:
 
 - single Rust binary at runtime
+- bundled SQLite state store at `.shadow/shadow.db`
 - plain HTTP client implemented on `std::net::TcpStream`
 - no OpenSSL or system TLS dependency
 - tool loop compatible with OpenAI-style `tools` and `tool_calls`
@@ -37,6 +38,9 @@ cargo run -- --workdir /path/to/project --max-iters 40 "Implement feature X"
 cargo run -- --trajectory .shadow/trajectories/run.jsonl "Investigate bug"
 cargo run -- --report run.json --commands none "Analyze the code"
 cargo run -- --files all --commands git,cargo "Run validation"
+cargo run -- --session-id bug-123 "Investigate the failing test"
+cargo run -- --resume bug-123 "Continue and finish the fix"
+cargo run -- --list-sessions
 ```
 
 Core tool families currently include:
@@ -45,7 +49,7 @@ Core tool families currently include:
 - file edits: `read_file`, `read_multiple_files`, `write_file`, `edit_file`, `multi_edit`, `trash_file`, `restore_file`
 - terminal harness: `run_command`, `run_shell_command`, `start_process`, `process_status`, `process_output`, `stop_process`
 - agent state: `todo`, `think`, `snapshot`, `finish`
-- self-improvement: `memory`, `list_skills`, `use_skill`, `evolve_skill`
+- self-improvement: `memory`, `session_search`, `list_skills`, `use_skill`, `evolve_skill`
 - web text fetch: `fetch_url`
 
 The local development baseline is:
@@ -104,6 +108,7 @@ Current cases cover:
 
 - fixing a failing Rust test and verifying with `cargo test --quiet`
 - persisting memory and evolving a reusable workspace skill
+- resuming a saved SQLite session and continuing from prior context
 - moving a file into a recoverable trash area instead of permanently deleting it
 - starting, inspecting, and stopping a managed background process
 - applying coordinated edits across multiple files with `multi_edit`

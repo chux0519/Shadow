@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::cli::Args;
+use crate::{cli::Args, db};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FilesPolicy {
@@ -29,6 +29,8 @@ pub struct Config {
     pub model: String,
     pub workdir: PathBuf,
     pub max_iters: usize,
+    pub session_id: String,
+    pub resume_session_id: Option<String>,
     pub trajectory: Option<PathBuf>,
     pub report: Option<PathBuf>,
     pub context_chars: usize,
@@ -83,6 +85,11 @@ impl Config {
             model,
             workdir,
             max_iters: args.max_iters.max(1),
+            session_id: args
+                .session_id
+                .or_else(|| args.resume.clone())
+                .unwrap_or_else(db::new_session_id),
+            resume_session_id: args.resume,
             trajectory: args.trajectory.map(PathBuf::from),
             report: args.report.map(PathBuf::from),
             context_chars: args.context_chars.max(20_000),

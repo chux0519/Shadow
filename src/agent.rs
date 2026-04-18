@@ -3,6 +3,7 @@ use std::time::Instant;
 
 use crate::{
     config::Config,
+    db::ShadowDb,
     llm::{ChatClient, Message},
     report::{self, RunStats},
     tools::ToolRuntime,
@@ -31,6 +32,7 @@ pub struct Agent {
     config: Config,
     client: ChatClient,
     tools: ToolRuntime,
+    db: ShadowDb,
     messages: Vec<Message>,
     stats: RunStats,
 }
@@ -47,20 +49,36 @@ impl Agent {
             config.files_policy,
             config.commands_policy.clone(),
             config.read_guard,
+            Some(config.session_id.clone()),
         );
+        let db = ShadowDb::open(&config.workdir)?;
         let boot_context = tools.boot_context(&config.task);
-        let messages = vec![
-            Message::system(format!(
-                "{SYSTEM_PROMPT}\n\nWorkspace: {}\n\n{}",
-                config.workdir.display(),
-                boot_context
-            )),
-            Message::user(config.task.clone()),
-        ];
+        let messages = if let Some(resume_id) = config.resume_session_id.as_ref() {
+            let mut loaded = db.load_messages(resume_id)?;
+            if loaded.is_empty() {
+                return Err(format!("session not found or has no messages: {resume_id}"));
+            }
+            loaded.push(Message::user(format!(
+                "[RESUME SESSION {resume_id}]\n{}",
+                config.task
+            )));
+            loaded
+        } else {
+            vec![
+                Message::system(format!(
+                    "{SYSTEM_PROMPT}\n\nWorkspace: {}\nSession: {}\n\n{}",
+                    config.workdir.display(),
+                    config.session_id,
+                    boot_context
+                )),
+                Message::user(config.task.clone()),
+            ]
+        };
         Ok(Self {
             config,
             client,
             tools,
+            db,
             messages,
             stats: RunStats::default(),
         })
@@ -169,6 +187,20 @@ impl Agent {
                 run_error.as_deref(),
             )?;
         }
+        self.db.save_session(
+            &self.config.session_id,
+            &self.config.workdir,
+            &self.config.task,
+            &self.config.model,
+            outcome,
+            if last_answer.is_empty() {
+                None
+            } else {
+                Some(last_answer.as_str())
+            },
+            &self.messages,
+            &self.stats,
+        )?;
 
         if completed {
             Ok(last_answer)
@@ -249,6 +281,8 @@ mod tests {
             model: "m".into(),
             workdir: std::env::current_dir().unwrap(),
             max_iters: 1,
+            session_id: crate::db::new_session_id(),
+            resume_session_id: None,
             trajectory: None,
             report: None,
             context_chars: 100,

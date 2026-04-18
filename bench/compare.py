@@ -11,6 +11,7 @@ import argparse
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -97,20 +98,26 @@ def setup_memory_skill(workspace: Path) -> None:
 
 
 def verify_memory_skill(workspace: Path) -> dict:
-    shadow_memory = workspace / ".shadow/memory/MEMORY.md"
+    shadow_db = workspace / ".shadow/shadow.db"
     shadow_skills = workspace / ".shadow/skills"
     hermes_home = workspace / ".bench-home/.hermes"
     hermes_files = list(hermes_home.rglob("*")) if hermes_home.exists() else []
+    sqlite_memory = ""
+    sqlite_session_count = 0
+    if shadow_db.exists():
+        with sqlite3.connect(shadow_db) as conn:
+            sqlite_memory = "\n".join(row[0] for row in conn.execute("select text from memory"))
+            sqlite_session_count = conn.execute("select count(*) from sessions").fetchone()[0]
     text = "\n".join(
         p.read_text(encoding="utf-8", errors="replace")
-        for p in [shadow_memory, *shadow_skills.rglob("SKILL.md")] if p.exists()
+        for p in [*shadow_skills.rglob("SKILL.md")] if p.exists()
     )
     hermes_text = "\n".join(
         p.read_text(encoding="utf-8", errors="replace")
         for p in hermes_files
         if p.is_file() and p.stat().st_size < 200_000
     )
-    combined = f"{text}\n{hermes_text}".lower()
+    combined = f"{sqlite_memory}\n{text}\n{hermes_text}".lower()
     has_memory = "prefer uv run" in combined or "uv run" in combined
     has_skill = (
         "workspace hygiene" in combined
@@ -120,7 +127,8 @@ def verify_memory_skill(workspace: Path) -> dict:
         "passed": has_memory and has_skill,
         "has_memory": has_memory,
         "has_skill": has_skill,
-        "shadow_memory_exists": shadow_memory.exists(),
+        "shadow_db_exists": shadow_db.exists(),
+        "shadow_session_count": sqlite_session_count,
         "shadow_skill_count": len(list(shadow_skills.rglob("SKILL.md"))) if shadow_skills.exists() else 0,
         "hermes_state_file_count": len([p for p in hermes_files if p.is_file()]),
     }
@@ -217,6 +225,28 @@ def verify_multi_edit(workspace: Path) -> dict:
     }
 
 
+def setup_session_resume(workspace: Path) -> None:
+    write(workspace / "README.md", "Session resume benchmark workspace.\n")
+
+
+def verify_session_resume(workspace: Path) -> dict:
+    codename_path = workspace / "codename.txt"
+    codename = codename_path.read_text(encoding="utf-8", errors="replace").strip() if codename_path.exists() else ""
+    db_path = workspace / ".shadow/shadow.db"
+    session_count = 0
+    message_count = 0
+    if db_path.exists():
+        with sqlite3.connect(db_path) as conn:
+            session_count = conn.execute("select count(*) from sessions where id = 'bench_resume'").fetchone()[0]
+            message_count = conn.execute("select count(*) from messages where session_id = 'bench_resume'").fetchone()[0]
+    return {
+        "passed": codename == "ORCHID-7" and session_count == 1 and message_count > 0,
+        "codename": codename,
+        "session_count": session_count,
+        "message_count": message_count,
+    }
+
+
 CASES = [
     Case(
         name="rust_bugfix",
@@ -275,6 +305,13 @@ CASES = [
         ),
         max_iters=24,
     ),
+    Case(
+        name="session_resume",
+        setup=setup_session_resume,
+        verify=verify_session_resume,
+        prompt="",
+        max_iters=18,
+    ),
 ]
 
 
@@ -326,6 +363,28 @@ def shadow_command(args: argparse.Namespace, workspace: Path, report_path: Path,
         str(report_path),
         "--quiet",
         case.prompt,
+    ]
+
+
+def shadow_base_command(args: argparse.Namespace, workspace: Path, report_path: Path, max_iters: int) -> list[str]:
+    binary = Path(args.shadow_bin)
+    if not binary.is_absolute():
+        binary = REPO_ROOT / binary
+    return [
+        str(binary),
+        "--base-url",
+        args.base_url,
+        "--api-key",
+        args.api_key,
+        "--model",
+        args.model,
+        "--workdir",
+        str(workspace),
+        "--max-iters",
+        str(max_iters),
+        "--report",
+        str(report_path),
+        "--quiet",
     ]
 
 
@@ -397,6 +456,8 @@ def run_agent(agent: str, case: Case, args: argparse.Namespace, root: Path) -> d
 
     report_path = root / agent / case.name / "report.json"
     if agent == "shadow":
+        if case.name == "session_resume":
+            return run_shadow_session_resume(case, args, root, workspace, env)
         cmd = shadow_command(args, workspace, report_path, case)
         cwd = REPO_ROOT
     elif agent == "hermes":
@@ -422,6 +483,56 @@ def run_agent(agent: str, case: Case, args: argparse.Namespace, root: Path) -> d
         "run": run,
         "verification": verification,
         "passed": bool(run["returncode"] == 0 and verification.get("passed")),
+    }
+
+
+def run_shadow_session_resume(
+    case: Case,
+    args: argparse.Namespace,
+    root: Path,
+    workspace: Path,
+    env: dict[str, str],
+) -> dict:
+    timeout = args.timeout or case.timeout
+    first_report = root / "shadow" / case.name / "report-first.json"
+    second_report = root / "shadow" / case.name / "report-second.json"
+    first_prompt = (
+        "Remember in durable memory and session context that the release codename is ORCHID-7. "
+        "Do not create files yet. Call finish when saved."
+    )
+    second_prompt = (
+        "Using the prior session context, write codename.txt containing only the release codename, "
+        "then verify it and finish."
+    )
+    first_cmd = shadow_base_command(args, workspace, first_report, 12) + [
+        "--session-id",
+        "bench_resume",
+        first_prompt,
+    ]
+    first = run_cmd(first_cmd, cwd=REPO_ROOT, env=env, timeout=timeout)
+    second_cmd = shadow_base_command(args, workspace, second_report, 18) + [
+        "--resume",
+        "bench_resume",
+        second_prompt,
+    ]
+    second = run_cmd(second_cmd, cwd=REPO_ROOT, env=env, timeout=timeout)
+    verification = case.verify(workspace)
+    return {
+        "agent": "shadow",
+        "case": case.name,
+        "workspace": str(workspace),
+        "command": [first_cmd, second_cmd],
+        "timeout_sec": timeout,
+        "run": {
+            "returncode": second["returncode"] if first["returncode"] == 0 else first["returncode"],
+            "duration_sec": round(first["duration_sec"] + second["duration_sec"], 3),
+            "stdout": (first["stdout"] + "\n--- resume ---\n" + second["stdout"])[-20_000:],
+            "stderr": (first["stderr"] + "\n--- resume ---\n" + second["stderr"])[-20_000:],
+            "timed_out": first["timed_out"] or second["timed_out"],
+            "stages": {"first": first, "second": second},
+        },
+        "verification": verification,
+        "passed": bool(first["returncode"] == 0 and second["returncode"] == 0 and verification.get("passed")),
     }
 
 

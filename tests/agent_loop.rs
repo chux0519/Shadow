@@ -54,6 +54,8 @@ fn agent_runs_openai_tool_loop_against_mock_server() {
         model: "mock".into(),
         workdir: workspace.clone(),
         max_iters: 3,
+        session_id: shadow_agent::db::new_session_id(),
+        resume_session_id: None,
         trajectory: None,
         report: None,
         context_chars: 100_000,

@@ -81,6 +81,7 @@ pub fn write_report(
         "version": 1,
         "mode": "oneshot",
         "timestamp_ms": now_millis(),
+        "session_id": config.session_id,
         "task": config.task,
         "model": config.model,
         "provider": "openai-compatible",

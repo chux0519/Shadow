@@ -1,4 +1,6 @@
-use shadow_agent::{agent::Agent, cli::Args, config::Config, tools};
+use std::path::PathBuf;
+
+use shadow_agent::{agent::Agent, cli::Args, config::Config, db::ShadowDb, tools};
 
 fn main() {
     if let Err(err) = run() {
@@ -22,6 +24,17 @@ fn run() -> Result<(), String> {
         );
         return Ok(());
     }
+    if args.list_sessions {
+        let workdir = resolve_workdir(args.workdir.as_deref())?;
+        let db = ShadowDb::open(&workdir)?;
+        for session in db.list_sessions(50)? {
+            println!(
+                "{}\t{}\t{}\t{}\t{}",
+                session.id, session.updated_ms, session.outcome, session.model, session.task
+            );
+        }
+        return Ok(());
+    }
     let config = Config::load(args)?;
     let mut agent = Agent::new(config)?;
     let answer = agent.run()?;
@@ -29,4 +42,12 @@ fn run() -> Result<(), String> {
         println!("{answer}");
     }
     Ok(())
+}
+
+fn resolve_workdir(raw: Option<&str>) -> Result<PathBuf, String> {
+    let path = raw
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    path.canonicalize()
+        .map_err(|e| format!("failed to resolve workdir: {e}"))
 }
