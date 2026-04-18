@@ -17,15 +17,17 @@ Latest Shadow benchmark result on LM Studio `qwen3.5-9b`:
 
 | Case | Result | Purpose |
 | --- | --- | --- |
-| `rust_bugfix` | pass, 31.7s | edit code and validate with `cargo test --quiet` |
-| `memory_skill` | pass, 36.0s | persist memory and evolve a reusable skill |
-| `recoverable_remove` | pass, 15.3s | move files to trash without permanent delete |
-| `background_process` | pass, 13.4s | start, inspect, and stop a managed background process |
-| `multi_edit_refactor` | pass, 36.3s | coordinated exact edits across multiple files |
-| `session_resume` | pass, 23.1s | save SQLite session history and continue with `--resume` |
-| `memory_priority` | pass, 20.1s | rank memory by relevance/importance/use and prune low-value entries |
+| `rust_bugfix` | pass, 30.2s | edit code and validate with `cargo test --quiet` |
+| `memory_skill` | pass, 28.7s | persist memory and evolve a reusable skill |
+| `recoverable_remove` | pass, 21.4s | move files to trash without permanent delete |
+| `background_process` | pass, 13.9s | start, inspect, and stop a managed background process |
+| `multi_edit_refactor` | pass, 34.4s | coordinated exact edits across multiple files |
+| `session_resume` | pass, 23.3s | save SQLite session history and continue with `--resume` |
+| `memory_priority` | pass, 15.1s | rank memory by relevance/importance/use and prune low-value entries |
+| `long_session_resume_compaction` | pass, 33.2s | resume after a longer session using summary and recent transcript |
+| `session_search` | pass, 30.7s | find a fact saved in another SQLite session |
 
-Full run: `7/7 passed`, `0 timed out`, `175.9s`.
+Full run: `9/9 passed`, `0 timed out`, `230.9s`.
 
 RISC-V static release target:
 
@@ -58,6 +60,7 @@ Current RISC-V binary size: about `3.0M`.
 - compact session summaries for resume/search
 - project-local and user-global skills
 - skill evolution with supporting files
+- skill evolution preserves previous lessons when updating an existing skill
 - HTTP/HTTPS text fetch, with HTTPS behind the optional `https` feature
 - benchmark harness comparing Shadow and Hermes in isolated workspaces
 

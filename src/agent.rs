@@ -55,15 +55,11 @@ impl Agent {
         let db = ShadowDb::open(&config.workdir)?;
         let boot_context = tools.boot_context(&config.task);
         let messages = if let Some(resume_id) = config.resume_session_id.as_ref() {
-            let mut loaded = db.load_resume_messages(resume_id, 12)?;
+            let loaded = db.load_resume_messages(resume_id, 12)?;
             if loaded.is_empty() {
                 return Err(format!("session not found or has no messages: {resume_id}"));
             }
-            loaded.push(Message::user(format!(
-                "[RESUME SESSION {resume_id}]\n{}",
-                config.task
-            )));
-            loaded
+            build_resume_messages(loaded, resume_id, &config.task)
         } else {
             vec![
                 Message::system(format!(
@@ -305,6 +301,80 @@ fn looks_like_unfinished_promise(answer: &str) -> bool {
     promise.iter().any(|p| text.contains(p)) && !concrete.iter().any(|c| text.contains(c))
 }
 
+fn build_resume_messages(loaded: Vec<Message>, resume_id: &str, task: &str) -> Vec<Message> {
+    let mut out = Vec::new();
+    if let Some(system) = loaded.iter().find(|m| m.role == "system").cloned() {
+        out.push(system);
+    }
+    for message in loaded.iter().filter(|m| {
+        m.role == "system"
+            && m.content
+                .as_deref()
+                .unwrap_or("")
+                .contains("[RESUMED SESSION SUMMARY")
+    }) {
+        if !out.iter().any(|existing: &Message| existing == message) {
+            out.push(message.clone());
+        }
+    }
+    let transcript = resume_transcript(&loaded);
+    if !transcript.is_empty() {
+        out.push(Message::system(format!(
+            "[RECENT SESSION TRANSCRIPT - REFERENCE ONLY]\n{transcript}"
+        )));
+    }
+    out.push(Message::user(format!(
+        "[RESUME SESSION {resume_id}]\n{task}"
+    )));
+    out
+}
+
+fn resume_transcript(messages: &[Message]) -> String {
+    let mut lines = Vec::new();
+    for message in messages.iter().filter(|m| m.role != "system") {
+        let content = message
+            .content
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .chars()
+            .take(1200)
+            .collect::<String>();
+        match message.role.as_str() {
+            "assistant" => {
+                let mut line = String::from("assistant:");
+                if !content.is_empty() {
+                    line.push(' ');
+                    line.push_str(&content);
+                }
+                if let Some(calls) = message.tool_calls.as_ref() {
+                    let names = calls
+                        .iter()
+                        .map(|call| call.function.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    if !names.is_empty() {
+                        line.push_str(" [tool_calls: ");
+                        line.push_str(&names);
+                        line.push(']');
+                    }
+                }
+                lines.push(line);
+            }
+            "tool" => {
+                let label = message.tool_call_id.as_deref().unwrap_or("tool");
+                lines.push(format!("tool {label}: {content}"));
+            }
+            role => lines.push(format!("{role}: {content}")),
+        }
+    }
+    let mut transcript = lines.join("\n");
+    if transcript.len() > 6000 {
+        transcript = transcript[transcript.len() - 6000..].to_string();
+    }
+    transcript
+}
+
 fn session_summary(task: &str, outcome: &str, answer: &str, stats: &RunStats) -> String {
     let tools = stats
         .tool_calls_by_name
@@ -364,6 +434,36 @@ mod tests {
                 .as_deref()
                 .unwrap_or("")
                 .contains("CONTEXT COMPACTION")
+        }));
+    }
+
+    #[test]
+    fn resume_messages_keep_current_request_as_user_turn() {
+        let loaded = vec![
+            Message::system("sys"),
+            Message::user("old request"),
+            Message::assistant(Some("done".into()), None),
+            Message::tool("call_1", "tool output"),
+            Message::system("[RESUMED SESSION SUMMARY - REFERENCE ONLY]\nsummary"),
+        ];
+        let messages = build_resume_messages(loaded, "s1", "new request");
+        assert_eq!(messages.last().unwrap().role, "user");
+        assert!(
+            messages
+                .last()
+                .unwrap()
+                .content
+                .as_deref()
+                .unwrap()
+                .contains("new request")
+        );
+        assert!(!messages.iter().any(|m| m.role == "tool"));
+        assert!(!messages.iter().any(|m| m.role == "assistant"));
+        assert!(messages.iter().any(|m| {
+            m.content
+                .as_deref()
+                .unwrap_or("")
+                .contains("RECENT SESSION TRANSCRIPT")
         }));
     }
 }

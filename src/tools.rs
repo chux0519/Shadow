@@ -1002,12 +1002,16 @@ impl ToolRuntime {
             return format!("error: failed to create skill dir: {e}");
         }
         let path = dir.join("SKILL.md");
+        let merged_body = match fs::read_to_string(&path) {
+            Ok(existing) => merge_skill_body(body, &existing),
+            Err(_) => body.to_string(),
+        };
         let content = format!(
             "---\nname: {}\ndescription: {}\nversion: 1\n---\n\n# {}\n\n{}\n",
             name.replace('\n', " "),
             description.replace('\n', " "),
             name,
-            body
+            merged_body
         );
         if let Err(e) = fs::write(&path, content) {
             return format!("error: failed to write skill: {e}");
@@ -2199,6 +2203,16 @@ fn parse_frontmatter(content: &str) -> (std::collections::HashMap<String, String
     (map, content[body_start..].trim_start_matches('\n'))
 }
 
+fn merge_skill_body(new_body: &str, existing_skill: &str) -> String {
+    let (_, existing_body) = parse_frontmatter(existing_skill);
+    let existing_body = existing_body.trim();
+    if existing_body.is_empty() || new_body.contains(existing_body) {
+        return new_body.to_string();
+    }
+    let previous = existing_body.chars().take(8000).collect::<String>();
+    format!("{new_body}\n\n## Previous Lessons\n\n{previous}")
+}
+
 fn dedupe_skills(skills: Vec<SkillInfo>) -> Vec<SkillInfo> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
@@ -2407,6 +2421,35 @@ mod tests {
         let loaded = rt.dispatch("use_skill", &json!({"name":"release-check"}), 0);
         assert!(loaded.contains("musl release"));
         assert!(loaded.contains("references/checklist.md"));
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn evolve_skill_preserves_existing_lessons() {
+        let (mut rt, dir) = runtime();
+        let first = rt.dispatch(
+            "evolve_skill",
+            &json!({
+                "name":"Workspace Hygiene",
+                "description":"Avoid destructive deletes",
+                "content":"Prefer trash_file before destructive deletes."
+            }),
+            0,
+        );
+        assert!(first.contains("skill evolved"));
+        let second = rt.dispatch(
+            "evolve_skill",
+            &json!({
+                "name":"Workspace Hygiene",
+                "description":"Safe workspace habits",
+                "content":"Read files before editing."
+            }),
+            0,
+        );
+        assert!(second.contains("skill evolved"));
+        let loaded = rt.dispatch("use_skill", &json!({"name":"workspace-hygiene"}), 0);
+        assert!(loaded.contains("Read files before editing"));
+        assert!(loaded.contains("destructive deletes"));
         fs::remove_dir_all(dir).ok();
     }
 

@@ -276,6 +276,56 @@ def verify_memory_priority(workspace: Path) -> dict:
     }
 
 
+def setup_long_session_resume(workspace: Path) -> None:
+    write(workspace / "README.md", "Long session resume benchmark workspace.\n")
+
+
+def verify_long_session_resume(workspace: Path) -> dict:
+    final_path = workspace / "final.txt"
+    final = final_path.read_text(encoding="utf-8", errors="replace").strip() if final_path.exists() else ""
+    db_path = workspace / ".shadow/shadow.db"
+    message_count = 0
+    summary = ""
+    if db_path.exists():
+        with sqlite3.connect(db_path) as conn:
+            row = conn.execute("select summary from sessions where id = 'bench_long'").fetchone()
+            summary = row[0] if row and row[0] else ""
+            message_count = conn.execute("select count(*) from messages where session_id = 'bench_long'").fetchone()[0]
+    steps = [workspace / f"step-{idx}.txt" for idx in range(1, 9)]
+    all_steps_exist = all(path.exists() for path in steps)
+    return {
+        "passed": final == "CHECKPOINT-DELTA" and all_steps_exist and message_count > 12 and "CHECKPOINT-DELTA" in summary,
+        "final": final,
+        "all_steps_exist": all_steps_exist,
+        "message_count": message_count,
+        "summary_contains_checkpoint": "CHECKPOINT-DELTA" in summary,
+    }
+
+
+def setup_session_search(workspace: Path) -> None:
+    write(workspace / "README.md", "Session search benchmark workspace.\n")
+
+
+def verify_session_search(workspace: Path) -> dict:
+    found_path = workspace / "found.txt"
+    found = found_path.read_text(encoding="utf-8", errors="replace") if found_path.exists() else ""
+    db_path = workspace / ".shadow/shadow.db"
+    used_session_search = False
+    session_count = 0
+    if db_path.exists():
+        with sqlite3.connect(db_path) as conn:
+            session_count = conn.execute("select count(*) from sessions").fetchone()[0]
+            used_session_search = conn.execute(
+                "select count(*) from tool_events where name = 'session_search'"
+            ).fetchone()[0] > 0
+    return {
+        "passed": "NEBULA-42" in found and used_session_search and session_count >= 3,
+        "found": found.strip(),
+        "used_session_search": used_session_search,
+        "session_count": session_count,
+    }
+
+
 CASES = [
     Case(
         name="rust_bugfix",
@@ -353,6 +403,20 @@ CASES = [
             "with keep 1. Then call finish with the recalled deployment target."
         ),
         max_iters=24,
+    ),
+    Case(
+        name="long_session_resume_compaction",
+        setup=setup_long_session_resume,
+        verify=verify_long_session_resume,
+        prompt="",
+        max_iters=24,
+    ),
+    Case(
+        name="session_search",
+        setup=setup_session_search,
+        verify=verify_session_search,
+        prompt="",
+        max_iters=20,
     ),
 ]
 
@@ -500,6 +564,10 @@ def run_agent(agent: str, case: Case, args: argparse.Namespace, root: Path) -> d
     if agent == "shadow":
         if case.name == "session_resume":
             return run_shadow_session_resume(case, args, root, workspace, env)
+        if case.name == "long_session_resume_compaction":
+            return run_shadow_long_session(case, args, root, workspace, env)
+        if case.name == "session_search":
+            return run_shadow_session_search(case, args, root, workspace, env)
         cmd = shadow_command(args, workspace, report_path, case)
         cwd = REPO_ROOT
     elif agent == "hermes":
@@ -516,7 +584,7 @@ def run_agent(agent: str, case: Case, args: argparse.Namespace, root: Path) -> d
     timeout = args.timeout or case.timeout
     run = run_cmd(cmd, cwd=cwd, env=env, timeout=timeout)
     verification = case.verify(workspace)
-    return {
+    result = {
         "agent": agent,
         "case": case.name,
         "workspace": str(workspace),
@@ -526,6 +594,8 @@ def run_agent(agent: str, case: Case, args: argparse.Namespace, root: Path) -> d
         "verification": verification,
         "passed": bool(run["returncode"] == 0 and verification.get("passed")),
     }
+    result["metrics"] = collect_metrics(workspace, [report_path])
+    return result
 
 
 def run_shadow_session_resume(
@@ -559,7 +629,7 @@ def run_shadow_session_resume(
     ]
     second = run_cmd(second_cmd, cwd=REPO_ROOT, env=env, timeout=timeout)
     verification = case.verify(workspace)
-    return {
+    result = {
         "agent": "shadow",
         "case": case.name,
         "workspace": str(workspace),
@@ -576,6 +646,153 @@ def run_shadow_session_resume(
         "verification": verification,
         "passed": bool(first["returncode"] == 0 and second["returncode"] == 0 and verification.get("passed")),
     }
+    result["metrics"] = collect_metrics(workspace, [first_report, second_report])
+    return result
+
+
+def run_shadow_long_session(
+    case: Case,
+    args: argparse.Namespace,
+    root: Path,
+    workspace: Path,
+    env: dict[str, str],
+) -> dict:
+    timeout = args.timeout or case.timeout
+    first_report = root / "shadow" / case.name / "report-first.json"
+    second_report = root / "shadow" / case.name / "report-second.json"
+    first_prompt = (
+        "Create eight checkpoint files named step-1.txt through step-8.txt. "
+        "Use separate write_file calls for each file. Each file should contain CHECKPOINT-DELTA "
+        "and its step number. Then finish by saying CHECKPOINT-DELTA is the checkpoint."
+    )
+    second_prompt = (
+        "Resume the long session. Using the session summary and recent context, create final.txt "
+        "containing only CHECKPOINT-DELTA, verify it, and finish."
+    )
+    first_cmd = shadow_base_command(args, workspace, first_report, 30) + [
+        "--session-id",
+        "bench_long",
+        first_prompt,
+    ]
+    first = run_cmd(first_cmd, cwd=REPO_ROOT, env=env, timeout=timeout)
+    second_cmd = shadow_base_command(args, workspace, second_report, 20) + [
+        "--resume",
+        "bench_long",
+        second_prompt,
+    ]
+    second = run_cmd(second_cmd, cwd=REPO_ROOT, env=env, timeout=timeout)
+    verification = case.verify(workspace)
+    result = {
+        "agent": "shadow",
+        "case": case.name,
+        "workspace": str(workspace),
+        "command": [first_cmd, second_cmd],
+        "timeout_sec": timeout,
+        "run": {
+            "returncode": second["returncode"] if first["returncode"] == 0 else first["returncode"],
+            "duration_sec": round(first["duration_sec"] + second["duration_sec"], 3),
+            "stdout": (first["stdout"] + "\n--- resume ---\n" + second["stdout"])[-20_000:],
+            "stderr": (first["stderr"] + "\n--- resume ---\n" + second["stderr"])[-20_000:],
+            "timed_out": first["timed_out"] or second["timed_out"],
+            "stages": {"first": first, "second": second},
+        },
+        "verification": verification,
+        "passed": bool(first["returncode"] == 0 and second["returncode"] == 0 and verification.get("passed")),
+    }
+    result["metrics"] = collect_metrics(workspace, [first_report, second_report])
+    return result
+
+
+def run_shadow_session_search(
+    case: Case,
+    args: argparse.Namespace,
+    root: Path,
+    workspace: Path,
+    env: dict[str, str],
+) -> dict:
+    timeout = args.timeout or case.timeout
+    unrelated_report = root / "shadow" / case.name / "report-unrelated.json"
+    target_report = root / "shadow" / case.name / "report-target.json"
+    search_report = root / "shadow" / case.name / "report-search.json"
+    unrelated_prompt = (
+        "Remember that an unrelated snack codename is BANANA-13. Do not create found.txt. Finish."
+    )
+    target_prompt = (
+        "Remember that the deployment codename is NEBULA-42 and that it belongs to the search target session. Finish."
+    )
+    search_prompt = (
+        "Use session_search to find the saved session mentioning NEBULA-42. "
+        "Then write found.txt containing NEBULA-42 and finish."
+    )
+    first_cmd = shadow_base_command(args, workspace, unrelated_report, 12) + [
+        "--session-id",
+        "bench_unrelated",
+        unrelated_prompt,
+    ]
+    second_cmd = shadow_base_command(args, workspace, target_report, 12) + [
+        "--session-id",
+        "bench_target",
+        target_prompt,
+    ]
+    third_cmd = shadow_base_command(args, workspace, search_report, 20) + [
+        "--session-id",
+        "bench_search",
+        search_prompt,
+    ]
+    first = run_cmd(first_cmd, cwd=REPO_ROOT, env=env, timeout=timeout)
+    second = run_cmd(second_cmd, cwd=REPO_ROOT, env=env, timeout=timeout)
+    third = run_cmd(third_cmd, cwd=REPO_ROOT, env=env, timeout=timeout)
+    verification = case.verify(workspace)
+    result = {
+        "agent": "shadow",
+        "case": case.name,
+        "workspace": str(workspace),
+        "command": [first_cmd, second_cmd, third_cmd],
+        "timeout_sec": timeout,
+        "run": {
+            "returncode": third["returncode"] if first["returncode"] == 0 and second["returncode"] == 0 else 1,
+            "duration_sec": round(first["duration_sec"] + second["duration_sec"] + third["duration_sec"], 3),
+            "stdout": (first["stdout"] + "\n--- target ---\n" + second["stdout"] + "\n--- search ---\n" + third["stdout"])[-20_000:],
+            "stderr": (first["stderr"] + "\n--- target ---\n" + second["stderr"] + "\n--- search ---\n" + third["stderr"])[-20_000:],
+            "timed_out": first["timed_out"] or second["timed_out"] or third["timed_out"],
+            "stages": {"unrelated": first, "target": second, "search": third},
+        },
+        "verification": verification,
+        "passed": bool(first["returncode"] == 0 and second["returncode"] == 0 and third["returncode"] == 0 and verification.get("passed")),
+    }
+    result["metrics"] = collect_metrics(workspace, [unrelated_report, target_report, search_report])
+    return result
+
+
+def collect_metrics(workspace: Path, reports: list[Path]) -> dict:
+    out: dict = {
+        "turns": 0,
+        "llm_calls": 0,
+        "compactions": 0,
+        "tool_calls_total": 0,
+        "tool_calls_by_name": {},
+    }
+    for report in reports:
+        if not report.exists():
+            continue
+        data = json.loads(report.read_text(encoding="utf-8"))
+        stats = data.get("stats", {})
+        out["turns"] += stats.get("turns", 0)
+        out["llm_calls"] += stats.get("llm_calls", 0)
+        out["compactions"] += stats.get("compactions", 0)
+        out["tool_calls_total"] += stats.get("tool_calls_total", 0)
+        for name, counts in stats.get("tool_calls_by_name", {}).items():
+            dst = out["tool_calls_by_name"].setdefault(name, {"succeeded": 0, "failed": 0})
+            dst["succeeded"] += counts.get("succeeded", 0)
+            dst["failed"] += counts.get("failed", 0)
+    db_path = workspace / ".shadow/shadow.db"
+    if db_path.exists():
+        with sqlite3.connect(db_path) as conn:
+            out["sqlite_sessions"] = conn.execute("select count(*) from sessions").fetchone()[0]
+            out["sqlite_messages"] = conn.execute("select count(*) from messages").fetchone()[0]
+            out["sqlite_tool_events"] = conn.execute("select count(*) from tool_events").fetchone()[0]
+            out["sqlite_memory"] = conn.execute("select count(*) from memory").fetchone()[0]
+    return out
 
 
 def summarize(results: list[dict]) -> dict:

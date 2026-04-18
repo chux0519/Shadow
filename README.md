@@ -109,9 +109,12 @@ Current cases cover:
 - fixing a failing Rust test and verifying with `cargo test --quiet`
 - persisting memory and evolving a reusable workspace skill
 - resuming a saved SQLite session and continuing from prior context
+- resuming a longer saved session from a compact summary and recent transcript
+- searching saved SQLite sessions for a fact from another run
 - moving a file into a recoverable trash area instead of permanently deleting it
 - starting, inspecting, and stopping a managed background process
 - applying coordinated edits across multiple files with `multi_edit`
+- ranking/pruning memory by relevance, importance, and prior use
 
 Results are written as JSON with command lines, stdout/stderr tails, durations,
-workspace paths, and verifier details.
+workspace paths, verifier details, report counters, and SQLite state counts.
