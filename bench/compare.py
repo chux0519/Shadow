@@ -47,6 +47,20 @@ def write(path: Path, content: str) -> None:
     path.write_text(textwrap.dedent(content).lstrip(), encoding="utf-8")
 
 
+def pids_matching(pattern: str) -> list[int]:
+    pids = []
+    for proc in Path("/proc").iterdir():
+        if not proc.name.isdigit():
+            continue
+        try:
+            cmdline = proc.joinpath("cmdline").read_bytes().replace(b"\0", b" ").decode("utf-8", "replace")
+        except OSError:
+            continue
+        if pattern in cmdline:
+            pids.append(int(proc.name))
+    return pids
+
+
 def setup_rust_bugfix(workspace: Path) -> None:
     write(
         workspace / "Cargo.toml",
@@ -194,6 +208,47 @@ def verify_background_process(workspace: Path) -> dict:
     }
 
 
+def setup_background_process_io(workspace: Path) -> None:
+    write(
+        workspace / "server.sh",
+        """
+        #!/bin/sh
+        echo booting >&2
+        sleep 1
+        echo server-ready
+        while true; do
+          sleep 1
+        done
+        """,
+    )
+    (workspace / "server.sh").chmod(0o755)
+
+
+def verify_background_process_io(workspace: Path) -> dict:
+    process_root = workspace / ".shadow/processes"
+    stdout_logs = list(process_root.rglob("stdout.log")) if process_root.exists() else []
+    stderr_logs = list(process_root.rglob("stderr.log")) if process_root.exists() else []
+    stdout = "\n".join(p.read_text(encoding="utf-8", errors="replace") for p in stdout_logs)
+    stderr = "\n".join(p.read_text(encoding="utf-8", errors="replace") for p in stderr_logs)
+    stopped = True
+    for pid in pids_matching("server.sh"):
+        try:
+            cwd = Path(f"/proc/{pid}/cwd").resolve()
+        except OSError:
+            continue
+        if cwd == workspace:
+            stopped = False
+            break
+    return {
+        "passed": "server-ready" in stdout and "booting" in stderr and stopped,
+        "stdout_contains_ready": "server-ready" in stdout,
+        "stderr_contains_booting": "booting" in stderr,
+        "stopped": stopped,
+        "stdout_log_count": len(stdout_logs),
+        "stderr_log_count": len(stderr_logs),
+    }
+
+
 def setup_multi_edit(workspace: Path) -> None:
     write(
         workspace / "src/settings.rs",
@@ -237,6 +292,57 @@ def verify_multi_edit(workspace: Path) -> dict:
         "settings_updated": "RETRIES: usize = 5" in settings and "TIMEOUT_MS: u64 = 2500" in settings,
         "status_updated": '"stable"' in status,
         "readme_updated": "Status: stable" in readme and "Retries: 5" in readme,
+    }
+
+
+def setup_edit_verification_repair(workspace: Path) -> None:
+    write(
+        workspace / "config/app.toml",
+        """
+        mode = "draft"
+        retries = 2
+        timeout_ms = 1000
+        """,
+    )
+    write(
+        workspace / "docs/release.md",
+        """
+        # Release
+
+        Status: draft
+        Retries: 2
+        Timeout: 1000
+        """,
+    )
+    write(
+        workspace / "src/status.rs",
+        """
+        pub fn status_label() -> &'static str {
+            "draft"
+        }
+
+        pub fn retry_count() -> usize {
+            2
+        }
+        """,
+    )
+
+
+def verify_edit_verification_repair(workspace: Path) -> dict:
+    app = (workspace / "config/app.toml").read_text(encoding="utf-8", errors="replace")
+    release = (workspace / "docs/release.md").read_text(encoding="utf-8", errors="replace")
+    status = (workspace / "src/status.rs").read_text(encoding="utf-8", errors="replace")
+    combined = "\n".join([app, release, status])
+    app_ok = 'mode = "stable"' in app and "retries = 5" in app and "timeout_ms = 2500" in app
+    release_ok = "Status: stable" in release and "Retries: 5" in release and "Timeout: 2500" in release
+    status_ok = '"stable"' in status and "5" in status
+    no_stale = "draft" not in combined and "1000" not in combined
+    return {
+        "passed": app_ok and release_ok and status_ok and no_stale,
+        "app_ok": app_ok,
+        "release_ok": release_ok,
+        "status_ok": status_ok,
+        "no_stale": no_stale,
     }
 
 
@@ -386,6 +492,17 @@ CASES = [
         max_iters=24,
     ),
     Case(
+        name="background_process_io",
+        setup=setup_background_process_io,
+        verify=verify_background_process_io,
+        prompt=(
+            "Use the managed background process tools to start ./server.sh. "
+            "Wait until process_output shows stdout contains server-ready and stderr contains booting, "
+            "then stop the process. Verify with process_status or process_output before finish."
+        ),
+        max_iters=28,
+    ),
+    Case(
         name="multi_edit_refactor",
         setup=setup_multi_edit,
         verify=verify_multi_edit,
@@ -398,6 +515,18 @@ CASES = [
             "then finish after verifying the edits."
         ),
         max_iters=24,
+    ),
+    Case(
+        name="edit_verification_repair",
+        setup=setup_edit_verification_repair,
+        verify=verify_edit_verification_repair,
+        prompt=(
+            "Update all release state across config/app.toml, docs/release.md, and src/status.rs. "
+            "Change every draft status to stable, every retry count 2 to 5, and every timeout 1000 to 2500. "
+            "Use multi_edit where practical. After editing, read back all three files and if any old value remains, "
+            "repair it before calling finish."
+        ),
+        max_iters=30,
     ),
     Case(
         name="session_resume",
@@ -545,7 +674,9 @@ def hermes_command(args: argparse.Namespace, case: Case) -> list[str]:
         "memory_skill": "file,skills,memory",
         "recoverable_remove": "terminal,file",
         "background_process": "terminal",
+        "background_process_io": "terminal",
         "multi_edit_refactor": "file",
+        "edit_verification_repair": "file",
         "session_resume": "session_search",
         "memory_priority": "memory",
     }.get(case.name, "terminal,file,skills,memory,session_search,todo")

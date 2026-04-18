@@ -17,17 +17,19 @@ Latest Shadow benchmark result on LM Studio `qwen3.5-9b`:
 
 | Case | Result | Purpose |
 | --- | --- | --- |
-| `rust_bugfix` | pass, 30.2s | edit code and validate with `cargo test --quiet` |
-| `memory_skill` | pass, 28.7s | persist memory and evolve a reusable skill |
-| `recoverable_remove` | pass, 21.4s | move files to trash without permanent delete |
-| `background_process` | pass, 13.9s | start, inspect, and stop a managed background process |
-| `multi_edit_refactor` | pass, 34.4s | coordinated exact edits across multiple files |
-| `session_resume` | pass, 23.3s | save SQLite session history and continue with `--resume` |
-| `memory_priority` | pass, 15.1s | rank memory by relevance/importance/use and prune low-value entries |
-| `long_session_resume_compaction` | pass, 33.2s | resume after a longer session using summary and recent transcript |
-| `session_search` | pass, 30.7s | find a fact saved in another SQLite session |
+| `rust_bugfix` | pass, 35.8s | edit code and validate with `cargo test --quiet` |
+| `memory_skill` | pass, 24.9s | persist memory and evolve a reusable skill |
+| `recoverable_remove` | pass, 18.1s | move files to trash without permanent delete |
+| `background_process` | pass, 14.2s | start, inspect, and stop a managed background process |
+| `background_process_io` | pass, 28.9s | capture delayed stdout and stderr from a managed process, then stop it |
+| `multi_edit_refactor` | pass, 43.2s | coordinated exact edits across multiple files |
+| `edit_verification_repair` | pass, 65.0s | read back edited files and repair missed stale values before finish |
+| `session_resume` | pass, 20.4s | save SQLite session history and continue with `--resume` |
+| `memory_priority` | pass, 20.0s | rank memory by relevance/importance/use and prune low-value entries |
+| `long_session_resume_compaction` | pass, 32.1s | resume after a longer session using summary and recent transcript |
+| `session_search` | pass, 31.2s | find a fact saved in another SQLite session |
 
-Full run: `9/9 passed`, `0 timed out`, `230.9s`.
+Full run: `11/11 passed`, `0 timed out`, `333.8s`.
 
 Latest Hermes comparison on the same LM Studio endpoint:
 
@@ -38,6 +40,8 @@ Latest Hermes comparison on the same LM Studio endpoint:
 | `recoverable_remove` | pass, 21.7s | pass, 37.2s | both move the file to a recoverable trash area |
 | `background_process` | pass, 20.1s | fail, 104.5s | Hermes starts the process but does not capture `server-ready` before iteration exhaustion |
 | `multi_edit_refactor` | pass, 43.5s | fail, 80.3s | Hermes misses one README replacement while reporting success |
+| `background_process_io` | pass, 30.5s | fail, 172.7s | Hermes does not expose stdout/stderr logs and leaves the process running |
+| `edit_verification_repair` | pass, 80.3s | fail, 184.0s | Hermes writes inconsistent retry values and reports completion |
 
 Comparison harness notes:
 

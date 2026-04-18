@@ -118,7 +118,9 @@ Current cases cover:
 - searching saved SQLite sessions for a fact from another run
 - moving a file into a recoverable trash area instead of permanently deleting it
 - starting, inspecting, and stopping a managed background process
+- capturing delayed stdout/stderr from a managed process and stopping it cleanly
 - applying coordinated edits across multiple files with `multi_edit`
+- reading edited files back and repairing missed stale values before finish
 - ranking/pruning memory by relevance, importance, and prior use
 
 Results are written as JSON with command lines, stdout/stderr tails, durations,
