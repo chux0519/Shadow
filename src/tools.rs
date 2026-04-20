@@ -9,6 +9,7 @@ use std::{
 };
 
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
@@ -41,6 +42,37 @@ struct ManagedProcess {
     stdout_path: PathBuf,
     stderr_path: PathBuf,
     exit_code: Option<i32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct RssFeedRef {
+    title: String,
+    xml_url: String,
+    html_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct RssDigestTask {
+    version: u32,
+    name: String,
+    slug: String,
+    schedule: String,
+    output_path: String,
+    opml_path: Option<String>,
+    opml_base_dir: String,
+    max_feeds: usize,
+    max_items_per_feed: usize,
+    feeds: Vec<RssFeedRef>,
+    created_ms: u128,
+    last_run_ms: Option<u128>,
+}
+
+#[derive(Debug, Clone)]
+struct FeedItem {
+    title: String,
+    link: String,
+    summary: String,
+    published: String,
 }
 
 #[derive(Debug)]
@@ -142,6 +174,7 @@ impl ToolRuntime {
             "snapshot" => self.snapshot(args, message_count),
             "finish" => self.finish(args),
             "fetch_url" => self.fetch_url(args),
+            "rss_digest_task" => self.rss_digest_task(args),
             "run_command" => self.run_command(args),
             "run_shell_command" => self.run_shell_command(args),
             "start_process" => self.start_process(args),
@@ -1117,6 +1150,276 @@ impl ToolRuntime {
         }
     }
 
+    fn rss_digest_task(&mut self, args: &Value) -> String {
+        match arg_str(args, "action").unwrap_or("run") {
+            "save" => self.save_rss_digest_task(args),
+            "run" => self.run_saved_rss_digest_task(arg_str(args, "name").unwrap_or("")),
+            "list" => self.list_rss_digest_tasks(),
+            other => format!("error: unknown rss_digest_task action {other:?}"),
+        }
+    }
+
+    fn save_rss_digest_task(&mut self, args: &Value) -> String {
+        let name = arg_str(args, "name").unwrap_or("").trim();
+        if name.is_empty() {
+            return "error: name is required".into();
+        }
+        let slug = slugify(name);
+        if slug.is_empty() {
+            return "error: name must contain at least one ASCII letter or digit".into();
+        }
+        let schedule = arg_str(args, "schedule")
+            .unwrap_or("daily")
+            .trim()
+            .to_string();
+        let output_path = arg_str(args, "output_path")
+            .unwrap_or("reports/rss-daily.md")
+            .trim()
+            .to_string();
+        if output_path.is_empty() {
+            return "error: output_path is required".into();
+        }
+        let Ok(report_path) = self.safe_path(&output_path) else {
+            return format!("error: output_path is outside workspace: {output_path}");
+        };
+        if let Some(err) = self.check_write_guard(&report_path) {
+            return err;
+        }
+
+        let mut opml_path = arg_str(args, "opml_path").map(ToOwned::to_owned);
+        let (opml, opml_base_dir) = if let Some(path) = arg_str(args, "opml_path") {
+            let Ok(abs) = self.safe_path(path) else {
+                return format!("error: opml_path is outside workspace: {path}");
+            };
+            let Ok(opml) = fs::read_to_string(&abs) else {
+                return format!("error: failed to read opml_path: {path}");
+            };
+            self.read_files.insert(abs.clone());
+            let base = abs.parent().unwrap_or(&self.base_dir);
+            (opml, rel_display(&self.base_dir, base))
+        } else if let Some(opml) = arg_str(args, "opml") {
+            opml_path = None;
+            (opml.to_string(), ".".to_string())
+        } else {
+            return "error: provide opml or opml_path".into();
+        };
+
+        let mut feeds = parse_opml_feeds(&opml);
+        let max_feeds = arg_usize(args, "max_feeds").unwrap_or(100).clamp(1, 500);
+        if feeds.len() > max_feeds {
+            feeds.truncate(max_feeds);
+        }
+        if feeds.is_empty() {
+            return "error: no feed xmlUrl entries found in OPML".into();
+        }
+        let max_items_per_feed = arg_usize(args, "max_items_per_feed")
+            .unwrap_or(5)
+            .clamp(1, 50);
+        let task = RssDigestTask {
+            version: 1,
+            name: name.to_string(),
+            slug: slug.clone(),
+            schedule,
+            output_path: output_path.clone(),
+            opml_path,
+            opml_base_dir,
+            max_feeds,
+            max_items_per_feed,
+            feeds,
+            created_ms: now_millis(),
+            last_run_ms: None,
+        };
+        let task_path = self.rss_task_path(&slug);
+        if let Some(parent) = task_path.parent() {
+            if let Err(e) = fs::create_dir_all(parent) {
+                return format!("error: failed to create rss task directory: {e}");
+            }
+        }
+        let Ok(content) = serde_json::to_string_pretty(&task) else {
+            return "error: failed to serialize rss task".into();
+        };
+        match fs::write(&task_path, content.as_bytes()) {
+            Ok(()) => {
+                self.written_files.insert(task_path.clone());
+                format!(
+                    "rss task saved: {} feeds={} schedule={} output_path={} task_path={}",
+                    task.name,
+                    task.feeds.len(),
+                    task.schedule,
+                    task.output_path,
+                    rel_display(&self.base_dir, &task_path)
+                )
+            }
+            Err(e) => format!("error: failed to write rss task: {e}"),
+        }
+    }
+
+    fn run_saved_rss_digest_task(&mut self, name: &str) -> String {
+        if name.trim().is_empty() {
+            return "error: name is required".into();
+        }
+        let slug = slugify(name);
+        let task_path = self.rss_task_path(&slug);
+        let Ok(content) = fs::read_to_string(&task_path) else {
+            return format!("error: rss task not found: {name}");
+        };
+        let Ok(mut task) = serde_json::from_str::<RssDigestTask>(&content) else {
+            return format!(
+                "error: failed to parse rss task: {}",
+                rel_display(&self.base_dir, &task_path)
+            );
+        };
+        let report_path = match self.safe_path(&task.output_path) {
+            Ok(path) => path,
+            Err(()) => {
+                return format!(
+                    "error: output_path is outside workspace: {}",
+                    task.output_path
+                );
+            }
+        };
+        if let Some(err) = self.check_write_guard(&report_path) {
+            return err;
+        }
+
+        let mut report = String::new();
+        push_limited(
+            &mut report,
+            &format!(
+                "# RSS Daily Digest\n\nTask: {}\nSchedule: {}\nGenerated: {}\nFeeds: {}\n\n",
+                task.name,
+                task.schedule,
+                now_millis(),
+                task.feeds.len()
+            ),
+        );
+        let mut fetched_feeds = 0usize;
+        let mut total_items = 0usize;
+        let base_dir = task.opml_base_dir.clone();
+        for feed in task.feeds.iter().take(task.max_feeds) {
+            push_limited(&mut report, &format!("## {}\n\n", feed.title));
+            match self.load_feed_text(&base_dir, &feed.xml_url) {
+                Ok(text) => {
+                    fetched_feeds += 1;
+                    let items = parse_feed_items(&text, task.max_items_per_feed);
+                    if items.is_empty() {
+                        push_limited(&mut report, "- No items found.\n\n");
+                        continue;
+                    }
+                    total_items += items.len();
+                    for item in items {
+                        let title = clean_inline(&item.title);
+                        let link = clean_inline(&item.link);
+                        let summary = clean_inline(&item.summary);
+                        let published = clean_inline(&item.published);
+                        if link.is_empty() {
+                            push_limited(&mut report, &format!("- {title}\n"));
+                        } else {
+                            push_limited(&mut report, &format!("- [{title}]({link})\n"));
+                        }
+                        if !published.is_empty() {
+                            push_limited(&mut report, &format!("  - Published: {published}\n"));
+                        }
+                        if !summary.is_empty() {
+                            push_limited(&mut report, &format!("  - Summary: {summary}\n"));
+                        }
+                    }
+                    push_limited(&mut report, "\n");
+                }
+                Err(e) => {
+                    push_limited(
+                        &mut report,
+                        &format!("- Fetch error for `{}`: {e}\n\n", feed.xml_url),
+                    );
+                }
+            }
+        }
+
+        if let Some(parent) = report_path.parent() {
+            if let Err(e) = fs::create_dir_all(parent) {
+                return format!("error: failed to create report directory: {e}");
+            }
+        }
+        if let Err(e) = fs::write(&report_path, report.as_bytes()) {
+            return format!("error: failed to write report: {e}");
+        }
+        self.written_files.insert(report_path.clone());
+        task.last_run_ms = Some(now_millis());
+        if let Ok(updated) = serde_json::to_string_pretty(&task) {
+            let _ = fs::write(&task_path, updated.as_bytes());
+            self.written_files.insert(task_path);
+        }
+        format!(
+            "rss task run complete: {} fetched_feeds={} total_items={} report={}",
+            task.name,
+            fetched_feeds,
+            total_items,
+            rel_display(&self.base_dir, &report_path)
+        )
+    }
+
+    fn list_rss_digest_tasks(&self) -> String {
+        let dir = self.base_dir.join(".shadow").join("rss_tasks");
+        let Ok(read_dir) = fs::read_dir(&dir) else {
+            return "No RSS digest tasks.".into();
+        };
+        let mut tasks = Vec::new();
+        for entry in read_dir.filter_map(Result::ok) {
+            let path = entry.path();
+            if path.extension().and_then(|s| s.to_str()) != Some("json") {
+                continue;
+            }
+            let Ok(content) = fs::read_to_string(&path) else {
+                continue;
+            };
+            if let Ok(task) = serde_json::from_str::<RssDigestTask>(&content) {
+                tasks.push(task);
+            }
+        }
+        tasks.sort_by(|a, b| a.slug.cmp(&b.slug));
+        if tasks.is_empty() {
+            return "No RSS digest tasks.".into();
+        }
+        let mut out = String::new();
+        for task in tasks {
+            push_limited(
+                &mut out,
+                &format!(
+                    "- {} schedule={} feeds={} output={} last_run={}\n",
+                    task.name,
+                    task.schedule,
+                    task.feeds.len(),
+                    task.output_path,
+                    task.last_run_ms
+                        .map(|v| v.to_string())
+                        .unwrap_or_else(|| "never".into())
+                ),
+            );
+        }
+        out
+    }
+
+    fn rss_task_path(&self, slug: &str) -> PathBuf {
+        self.base_dir
+            .join(".shadow")
+            .join("rss_tasks")
+            .join(format!("{slug}.json"))
+    }
+
+    fn load_feed_text(&self, opml_base_dir: &str, source: &str) -> Result<String, String> {
+        if source.starts_with("http://") || source.starts_with("https://") {
+            return http::get_text(source, 30, 5 * 1024 * 1024).map_err(|e| e.to_string());
+        }
+        let base = safe_relative_path(opml_base_dir).unwrap_or_else(|| PathBuf::from("."));
+        let feed_rel = safe_relative_path(source)
+            .ok_or_else(|| "feed path must be relative and stay inside workspace".to_string())?;
+        let path = self.base_dir.join(base).join(feed_rel);
+        if !path.starts_with(&self.base_dir) {
+            return Err("feed path is outside workspace".into());
+        }
+        fs::read_to_string(&path).map_err(|e| e.to_string())
+    }
+
     fn finish(&mut self, args: &Value) -> String {
         let answer = arg_str(args, "answer")
             .or_else(|| arg_str(args, "summary"))
@@ -1675,9 +1978,7 @@ impl ToolRuntime {
         let canonical = if joined.exists() {
             joined.canonicalize().map_err(|_| ())?
         } else {
-            let parent = joined.parent().unwrap_or(&self.base_dir);
-            let parent = parent.canonicalize().map_err(|_| ())?;
-            parent.join(joined.file_name().ok_or(())?)
+            canonicalize_missing_path(&joined)?
         };
         match self.files_policy {
             FilesPolicy::All => {
@@ -1882,6 +2183,24 @@ fn base_tool_schemas() -> Vec<Value> {
             }),
         ),
         schema(
+            "rss_digest_task",
+            "Manage a persistent RSS/Atom daily digest task from OPML. Actions: save, run, list. Save parses OPML feed URLs; run fetches feeds and writes a Markdown report.",
+            json!({
+                "type":"object",
+                "properties":{
+                    "action":{"type":"string","enum":["save","run","list"],"default":"run"},
+                    "name":{"type":"string"},
+                    "schedule":{"type":"string","default":"daily"},
+                    "opml":{"type":"string"},
+                    "opml_path":{"type":"string"},
+                    "output_path":{"type":"string","default":"reports/rss-daily.md"},
+                    "max_feeds":{"type":"integer","default":100},
+                    "max_items_per_feed":{"type":"integer","default":5}
+                },
+                "required":["action"]
+            }),
+        ),
+        schema(
             "run_command",
             "Run a non-interactive command as an argv array in the workspace. Destructive shell helpers are blocked.",
             json!({
@@ -1991,6 +2310,23 @@ fn safe_relative_path(raw: &str) -> Option<PathBuf> {
     } else {
         Some(out)
     }
+}
+
+fn canonicalize_missing_path(path: &Path) -> Result<PathBuf, ()> {
+    let mut missing = Vec::new();
+    let mut cursor = path;
+    while !cursor.exists() {
+        let Some(name) = cursor.file_name() else {
+            return Err(());
+        };
+        missing.push(name.to_os_string());
+        cursor = cursor.parent().ok_or(())?;
+    }
+    let mut canonical = cursor.canonicalize().map_err(|_| ())?;
+    for part in missing.iter().rev() {
+        canonical.push(part);
+    }
+    Ok(canonical)
 }
 
 fn arg_timeout(args: &Value) -> Duration {
@@ -2310,6 +2646,204 @@ fn dedupe_skills(skills: Vec<SkillInfo>) -> Vec<SkillInfo> {
     out
 }
 
+fn parse_opml_feeds(opml: &str) -> Vec<RssFeedRef> {
+    let mut feeds = Vec::new();
+    let mut rest = opml;
+    while let Some(start) = rest.find("<outline") {
+        rest = &rest[start + "<outline".len()..];
+        let Some(end) = rest.find('>') else {
+            break;
+        };
+        let tag = &rest[..end];
+        rest = &rest[end + 1..];
+        let Some(xml_url) = xml_attr(tag, "xmlUrl") else {
+            continue;
+        };
+        let title = xml_attr(tag, "title")
+            .or_else(|| xml_attr(tag, "text"))
+            .unwrap_or_else(|| xml_url.clone());
+        feeds.push(RssFeedRef {
+            title: clean_inline(&title),
+            xml_url,
+            html_url: xml_attr(tag, "htmlUrl"),
+        });
+    }
+    feeds
+}
+
+fn parse_feed_items(feed: &str, limit: usize) -> Vec<FeedItem> {
+    let mut items = parse_rss_items(feed, limit);
+    if items.is_empty() {
+        items = parse_atom_items(feed, limit);
+    }
+    items
+}
+
+fn parse_rss_items(feed: &str, limit: usize) -> Vec<FeedItem> {
+    let mut items = Vec::new();
+    for block in xml_blocks(feed, "item").into_iter().take(limit) {
+        let title = xml_text(&block, "title").unwrap_or_else(|| "Untitled".into());
+        let link = xml_text(&block, "link").unwrap_or_default();
+        let summary = xml_text(&block, "description")
+            .or_else(|| xml_text(&block, "summary"))
+            .unwrap_or_default();
+        let published = xml_text(&block, "pubDate")
+            .or_else(|| xml_text(&block, "date"))
+            .unwrap_or_default();
+        items.push(FeedItem {
+            title,
+            link,
+            summary,
+            published,
+        });
+    }
+    items
+}
+
+fn parse_atom_items(feed: &str, limit: usize) -> Vec<FeedItem> {
+    let mut items = Vec::new();
+    for block in xml_blocks(feed, "entry").into_iter().take(limit) {
+        let title = xml_text(&block, "title").unwrap_or_else(|| "Untitled".into());
+        let link = atom_link(&block)
+            .or_else(|| xml_text(&block, "id"))
+            .unwrap_or_default();
+        let summary = xml_text(&block, "summary")
+            .or_else(|| xml_text(&block, "content"))
+            .unwrap_or_default();
+        let published = xml_text(&block, "published")
+            .or_else(|| xml_text(&block, "updated"))
+            .unwrap_or_default();
+        items.push(FeedItem {
+            title,
+            link,
+            summary,
+            published,
+        });
+    }
+    items
+}
+
+fn xml_blocks(input: &str, tag: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = input;
+    let open_pat = format!("<{tag}");
+    let close_pat = format!("</{tag}>");
+    while let Some(open) = rest.find(&open_pat) {
+        rest = &rest[open..];
+        let Some(open_end) = rest.find('>') else {
+            break;
+        };
+        let body_start = open_end + 1;
+        let Some(close) = rest[body_start..].find(&close_pat) else {
+            break;
+        };
+        let body_end = body_start + close;
+        out.push(rest[body_start..body_end].to_string());
+        rest = &rest[body_end + close_pat.len()..];
+    }
+    out
+}
+
+fn xml_text(block: &str, tag: &str) -> Option<String> {
+    let open_pat = format!("<{tag}");
+    let close_pat = format!("</{tag}>");
+    let start = block.find(&open_pat)?;
+    let after_start = &block[start..];
+    let open_end = after_start.find('>')?;
+    let body_start = start + open_end + 1;
+    let close = block[body_start..].find(&close_pat)?;
+    let raw = &block[body_start..body_start + close];
+    Some(clean_inline(&decode_xml_entities(&strip_cdata(raw))))
+}
+
+fn atom_link(block: &str) -> Option<String> {
+    let mut rest = block;
+    while let Some(start) = rest.find("<link") {
+        rest = &rest[start + "<link".len()..];
+        let end = rest.find('>')?;
+        let tag = &rest[..end];
+        if let Some(href) = xml_attr(tag, "href") {
+            return Some(href);
+        }
+        rest = &rest[end + 1..];
+    }
+    None
+}
+
+fn xml_attr(tag: &str, attr: &str) -> Option<String> {
+    let mut rest = tag;
+    let pat = format!("{attr}=");
+    while let Some(pos) = rest.find(&pat) {
+        rest = &rest[pos + pat.len()..];
+        let quote = rest.chars().next()?;
+        if quote != '"' && quote != '\'' {
+            continue;
+        }
+        let end = rest[quote.len_utf8()..].find(quote)? + quote.len_utf8();
+        return Some(decode_xml_entities(&rest[quote.len_utf8()..end]));
+    }
+    None
+}
+
+fn strip_cdata(text: &str) -> String {
+    let trimmed = text.trim();
+    if trimmed.starts_with("<![CDATA[") && trimmed.ends_with("]]>") {
+        trimmed["<![CDATA[".len()..trimmed.len() - "]]>".len()].to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn clean_inline(text: &str) -> String {
+    let mut out = String::new();
+    let mut in_tag = false;
+    let mut last_space = true;
+    for ch in text.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if in_tag => {}
+            _ if ch.is_whitespace() => {
+                if !last_space {
+                    out.push(' ');
+                    last_space = true;
+                }
+            }
+            _ => {
+                out.push(ch);
+                last_space = false;
+            }
+        }
+    }
+    out.trim().chars().take(800).collect()
+}
+
+fn decode_xml_entities(text: &str) -> String {
+    let mut out = text
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'");
+    while let Some(start) = out.find("&#") {
+        let Some(end_rel) = out[start..].find(';') else {
+            break;
+        };
+        let end = start + end_rel;
+        let entity = &out[start + 2..end];
+        let parsed = if let Some(hex) = entity.strip_prefix(['x', 'X']) {
+            u32::from_str_radix(hex, 16).ok()
+        } else {
+            entity.parse::<u32>().ok()
+        };
+        let Some(ch) = parsed.and_then(char::from_u32) else {
+            break;
+        };
+        out.replace_range(start..=end, &ch.to_string());
+    }
+    out
+}
+
 fn collect_files(root: &Path, base: &Path, out: &mut Vec<String>) {
     let Ok(read_dir) = fs::read_dir(root) else {
         return;
@@ -2535,6 +3069,58 @@ mod tests {
         let loaded = rt.dispatch("use_skill", &json!({"name":"workspace-hygiene"}), 0);
         assert!(loaded.contains("Read files before editing"));
         assert!(loaded.contains("destructive deletes"));
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn rss_digest_task_saves_and_runs_local_feeds() {
+        let (mut rt, dir) = runtime();
+        fs::create_dir_all(dir.join("feeds")).unwrap();
+        fs::write(
+            dir.join("feeds/tech.xml"),
+            r#"<?xml version="1.0"?><rss><channel>
+            <item><title>OSnews Kernel Update</title><link>https://example.test/os</link><description><![CDATA[Kernel notes <b>without tags</b>.]]></description><pubDate>Mon, 20 Apr 2026 01:00:00 GMT</pubDate></item>
+            </channel></rss>"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.join("feeds/ai.atom"),
+            r#"<feed><entry><title>arXiv Agent Paper</title><link href="https://example.test/ai"/><summary>Agent benchmark update</summary><updated>2026-04-20</updated></entry></feed>"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.join("subscriptions.opml"),
+            r#"<?xml version="1.0"?><opml><body>
+            <outline type="rss" text="Tech Feed" title="Tech Feed" xmlUrl="feeds/tech.xml" htmlUrl="https://example.test"/>
+            <outline type="rss" text="AI Feed" title="AI Feed" xmlUrl="feeds/ai.atom"/>
+            </body></opml>"#,
+        )
+        .unwrap();
+
+        let saved = rt.dispatch(
+            "rss_digest_task",
+            &json!({
+                "action":"save",
+                "name":"daily-tech",
+                "schedule":"daily",
+                "opml_path":"subscriptions.opml",
+                "output_path":"reports/daily.md",
+                "max_items_per_feed":2
+            }),
+            0,
+        );
+        assert!(saved.contains("feeds=2"), "{saved}");
+        let run = rt.dispatch(
+            "rss_digest_task",
+            &json!({"action":"run","name":"daily-tech"}),
+            0,
+        );
+        assert!(run.contains("total_items=2"), "{run}");
+        let report = fs::read_to_string(dir.join("reports/daily.md")).unwrap();
+        assert!(report.contains("Schedule: daily"));
+        assert!(report.contains("OSnews Kernel Update"));
+        assert!(report.contains("arXiv Agent Paper"));
+        assert!(dir.join(".shadow/rss_tasks/daily-tech.json").exists());
         fs::remove_dir_all(dir).ok();
     }
 

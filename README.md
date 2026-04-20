@@ -50,7 +50,7 @@ Core tool families currently include:
 - terminal harness: `run_command`, `run_shell_command`, `start_process`, `process_status`, `process_output`, `wait_process_output`, `stop_process`
 - agent state: `todo`, `think`, `snapshot`, `finish`
 - self-improvement: `memory` (importance/use/prune), `session_search`, `list_skills`, `use_skill`, `evolve_skill`
-- web text fetch: `fetch_url`
+- web/automation: `fetch_url`, `rss_digest_task`
 
 The local development baseline is:
 
@@ -78,6 +78,11 @@ file target/riscv64gc-unknown-linux-musl/release/shadow-agent
 ```
 
 The script forces `crt-static`, producing a single static RISC-V ELF.
+Optional Cargo features can be passed through the same script:
+
+```sh
+CARGO_FEATURES=https sh scripts/build-riscv64-musl.sh
+```
 
 The current HTTP client supports `http://` endpoints, which matches local LM
 Studio deployments. HTTPS endpoints are available for development builds with:
@@ -122,6 +127,7 @@ Current cases cover:
 - applying coordinated edits across multiple files with `multi_edit`
 - reading edited files back and repairing missed stale values before finish
 - ranking/pruning memory by relevance, importance, and prior use
+- saving and running a daily RSS/Atom digest task from OPML into a Markdown report
 
 Results are written as JSON with command lines, stdout/stderr tails, durations,
 workspace paths, verifier details, report counters, and SQLite state counts.

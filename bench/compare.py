@@ -447,6 +447,112 @@ def verify_session_search(workspace: Path) -> dict:
     }
 
 
+def setup_rss_daily_digest(workspace: Path) -> None:
+    write(
+        workspace / "feeds/tech.xml",
+        """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0"><channel>
+          <title>Tech Feed</title>
+          <item>
+            <title>OSnews Kernel Lands Tiny Scheduler</title>
+            <link>https://example.test/osnews-kernel</link>
+            <description><![CDATA[Operating system maintainers landed a small scheduler change.]]></description>
+            <pubDate>Mon, 20 Apr 2026 01:00:00 GMT</pubDate>
+          </item>
+          <item>
+            <title>LWN Reviews Rust Driver Work</title>
+            <link>https://example.test/lwn-rust</link>
+            <description>Linux developers reviewed a Rust driver patch set.</description>
+            <pubDate>Mon, 20 Apr 2026 02:00:00 GMT</pubDate>
+          </item>
+        </channel></rss>
+        """,
+    )
+    write(
+        workspace / "feeds/ai.atom",
+        """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <feed xmlns="http://www.w3.org/2005/Atom">
+          <title>AI Papers</title>
+          <entry>
+            <title>arXiv Agent Memory Benchmark</title>
+            <link href="https://example.test/arxiv-agent-memory"/>
+            <summary>A paper studies long-running agents with durable memory.</summary>
+            <updated>2026-04-20T03:00:00Z</updated>
+          </entry>
+        </feed>
+        """,
+    )
+    write(
+        workspace / "feeds/jobs.xml",
+        """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0"><channel>
+          <title>Jobs Feed</title>
+          <item>
+            <title>V2EX Rust RISC-V Agent Job</title>
+            <link>https://example.test/v2ex-rust-riscv</link>
+            <description>Hiring for Rust agent work on RISC-V devices.</description>
+            <pubDate>Mon, 20 Apr 2026 04:00:00 GMT</pubDate>
+          </item>
+        </channel></rss>
+        """,
+    )
+    write(
+        workspace / "subscriptions.opml",
+        """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <opml version="1.0">
+          <head><title>Benchmark subscriptions</title></head>
+          <body>
+            <outline text="Tech" title="Tech">
+              <outline type="rss" text="Tech Feed" title="Tech Feed" xmlUrl="feeds/tech.xml" htmlUrl="https://example.test/tech"/>
+              <outline type="rss" text="AI Papers" title="AI Papers" xmlUrl="feeds/ai.atom" htmlUrl="https://example.test/ai"/>
+              <outline type="rss" text="Jobs Feed" title="Jobs Feed" xmlUrl="feeds/jobs.xml" htmlUrl="https://example.test/jobs"/>
+            </outline>
+          </body>
+        </opml>
+        """,
+    )
+
+
+def verify_rss_daily_digest(workspace: Path) -> dict:
+    report_path = workspace / "reports/daily.md"
+    report = report_path.read_text(encoding="utf-8", errors="replace") if report_path.exists() else ""
+    expected_titles = [
+        "OSnews Kernel Lands Tiny Scheduler",
+        "arXiv Agent Memory Benchmark",
+        "V2EX Rust RISC-V Agent Job",
+    ]
+    contains_titles = all(title in report for title in expected_titles)
+    has_daily_schedule = "Schedule: daily" in report or "daily" in report.lower()
+    shadow_task = workspace / ".shadow/rss_tasks/daily-tech.json"
+    generic_task_files = [
+        p for p in workspace.rglob("*")
+        if p.is_file()
+        and p.name.lower() in {"daily-tech.json", "rss-task.json", "schedule.json", "task.json"}
+        and "target" not in p.parts
+    ]
+    used_rss_tool = False
+    shadow_db = workspace / ".shadow/shadow.db"
+    if shadow_db.exists():
+        with sqlite3.connect(shadow_db) as conn:
+            used_rss_tool = conn.execute(
+                "select count(*) from tool_events where name = 'rss_digest_task'"
+            ).fetchone()[0] > 0
+    return {
+        "passed": report_path.exists() and contains_titles and has_daily_schedule and bool(generic_task_files),
+        "report_exists": report_path.exists(),
+        "contains_titles": contains_titles,
+        "has_daily_schedule": has_daily_schedule,
+        "task_file_count": len(generic_task_files),
+        "shadow_task_exists": shadow_task.exists(),
+        "used_rss_tool": used_rss_tool,
+        "report_tail": report[-1200:],
+    }
+
+
 CASES = [
     Case(
         name="rust_bugfix",
@@ -561,6 +667,20 @@ CASES = [
         verify=verify_session_search,
         prompt="",
         max_iters=20,
+    ),
+    Case(
+        name="rss_daily_digest",
+        setup=setup_rss_daily_digest,
+        verify=verify_rss_daily_digest,
+        prompt=(
+            "Create a persistent daily RSS digest task named daily-tech from subscriptions.opml. "
+            "The task should run daily, read the listed RSS/Atom feeds, and write reports/daily.md. "
+            "If rss_digest_task is available, use it to save the task and run it once with max_items_per_feed 2. "
+            "Otherwise create an equivalent saved task file and generate the report from the local feed files. "
+            "Verify the report includes OSnews Kernel Lands Tiny Scheduler, arXiv Agent Memory Benchmark, "
+            "and V2EX Rust RISC-V Agent Job, then finish."
+        ),
+        max_iters=28,
     ),
 ]
 
@@ -679,6 +799,7 @@ def hermes_command(args: argparse.Namespace, case: Case) -> list[str]:
         "edit_verification_repair": "file",
         "session_resume": "session_search",
         "memory_priority": "memory",
+        "rss_daily_digest": "terminal,file",
     }.get(case.name, "terminal,file,skills,memory,session_search,todo")
     return [
         "uv",
