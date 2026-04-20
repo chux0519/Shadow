@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use shadow_agent::{agent::Agent, cli::Args, config::Config, db::ShadowDb, tools};
+use shadow_agent::{agent::Agent, cli::Args, config::Config, db::ShadowDb, gateway, tools};
 
 fn main() {
     if let Err(err) = run() {
@@ -10,7 +10,11 @@ fn main() {
 }
 
 fn run() -> Result<(), String> {
-    let args = Args::parse(std::env::args().skip(1).collect())?;
+    let argv = std::env::args().skip(1).collect::<Vec<_>>();
+    if argv.first().map(String::as_str) == Some("gateway") {
+        return gateway::run(argv.into_iter().skip(1).collect());
+    }
+    let args = Args::parse(argv)?;
     if args.version {
         println!("shadow-agent {}", env!("CARGO_PKG_VERSION"));
         return Ok(());

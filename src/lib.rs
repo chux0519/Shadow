@@ -2,6 +2,7 @@ pub mod agent;
 pub mod cli;
 pub mod config;
 pub mod db;
+pub mod gateway;
 pub mod http;
 pub mod llm;
 pub mod report;

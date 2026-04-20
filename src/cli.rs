@@ -134,7 +134,8 @@ fn required_value(argv: &[String], idx: usize, flag: &str) -> Result<String, Str
 }
 
 pub fn help_text() -> String {
-    "shadow-agent [FLAGS] [TASK]\n\n\
+    "shadow-agent [FLAGS] [TASK]\n\
+     shadow-agent gateway discord [GATEWAY_FLAGS]\n\n\
      Flags:\n\
        --base-url URL       OpenAI-compatible base URL, default from OPENAI_API_BASE_URL\n\
        --api-key KEY        API key, default from OPENAI_API_KEY\n\

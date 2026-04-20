@@ -43,6 +43,26 @@ cargo run -- --resume bug-123 "Continue and finish the fix"
 cargo run -- --list-sessions
 ```
 
+## Discord Gateway
+
+Discord support is compiled behind the optional `discord` feature so the default
+binary stays small. Build or run it with:
+
+```sh
+cargo run --features discord -- gateway discord \
+  --token "$DISCORD_BOT_TOKEN" \
+  --allowed-users "123456789012345678" \
+  --require-mention true \
+  --base-url http://192.168.1.9:1234/v1 \
+  --model qwen3.5-9b \
+  -C /path/to/workspace
+```
+
+In Discord, DM the bot or mention it in a guild channel. Shadow stores one
+SQLite session per DM user or channel, so follow-up messages continue the same
+conversation. By default guild channels require an `@Shadow` mention, bot
+authors are ignored, and `--allowed-users` can restrict who may run the agent.
+
 Core tool families currently include:
 
 - workspace inspection: `workspace_status`, `file_status`, `list_files`, `grep`, `outline`
@@ -82,6 +102,12 @@ Optional Cargo features can be passed through the same script:
 
 ```sh
 CARGO_FEATURES=https sh scripts/build-riscv64-musl.sh
+```
+
+For a Discord-enabled RISC-V build:
+
+```sh
+CARGO_FEATURES=discord sh scripts/build-riscv64-musl.sh
 ```
 
 The current HTTP client supports `http://` endpoints, which matches local LM
