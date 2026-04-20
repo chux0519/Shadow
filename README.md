@@ -19,9 +19,8 @@ The implementation is intentionally conservative for RISC-V deployment:
 Create `.env` in this repository:
 
 ```sh
-export OPENAI_API_BASE_URL=http://127.0.0.1:1234/v1
-export OPENAI_API_KEY=lm-studio
-export OPENAI_API_MODEL=your-loaded-model
+cp .env.example .env
+# Edit .env, especially DISCORD_BOT_TOKEN and DISCORD_ALLOWED_USERS.
 ```
 
 Run a task:
@@ -54,8 +53,8 @@ CLI flags > environment/.env > shadow.toml > built-in defaults
 ```
 
 Use [shadow.example.toml](shadow.example.toml) for local development, or
-[shadow.riscv.toml](shadow.riscv.toml) for the RISC-V gateway deployment you can
-edit before copying the binary:
+[shadow.riscv.toml](shadow.riscv.toml) for RISC-V gateway deployment. Put
+machine-specific values and secrets in `.env`; `.env` is ignored by git.
 
 ```toml
 [model]
