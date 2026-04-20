@@ -1,0 +1,30 @@
+# Example Shadow configuration.
+# Precedence: CLI flags > environment/.env > this file > built-in defaults.
+# Keep secrets in environment variables where possible.
+
+[model]
+provider = "lmstudio"
+base_url = "http://192.168.1.9:1234/v1"
+model = "qwen3.5-9b"
+api_key_env = "OPENAI_API_KEY"
+
+[agent]
+workdir = "."
+max_iters = 40
+context_chars = 220000
+quiet = false
+
+[tools]
+files = "some"       # some, all, none
+commands = "all"     # all, none, or comma whitelist such as "git,cargo,uv"
+read_guard = true
+
+[gateway]
+session_prefix = "discord"
+
+[gateway.discord]
+enabled = true
+token_env = "DISCORD_BOT_TOKEN"
+allowed_users = ["123456789012345678"]
+allow_bots = false
+require_mention = true

@@ -1,6 +1,9 @@
 use std::{collections::HashSet, env, path::Path};
 
-use crate::{cli::Args, config};
+use crate::{
+    cli::Args,
+    config::{self, ShadowConfigFile},
+};
 
 #[cfg(feature = "discord")]
 use std::path::PathBuf;
@@ -43,33 +46,82 @@ impl GatewayArgs {
         args.max_iters = 40;
         args.quiet = true;
 
+        let rest = iter.collect::<Vec<_>>();
+        if rest.iter().any(|arg| arg == "-h" || arg == "--help") {
+            return Err(gateway_help());
+        }
+        let mut config_path: Option<String> = None;
+        let mut scan = 0;
+        while scan < rest.len() {
+            match rest[scan].as_str() {
+                "--config" => {
+                    scan += 1;
+                    config_path = Some(required(&rest, scan, "--config")?);
+                }
+                _ => {}
+            }
+            scan += 1;
+        }
+        args.config = config_path.clone();
+        let file_config = ShadowConfigFile::load(config_path.as_deref())?;
+        let discord_config = file_config
+            .gateway
+            .as_ref()
+            .and_then(|gateway| gateway.discord.as_ref());
+        let gateway_config = file_config.gateway.as_ref();
         let env_file = config::load_dotenv(Path::new(".env"))
             .map_err(|e| format!("failed to load .env: {e}"))?;
         let mut token = env_or_file("DISCORD_BOT_TOKEN", &env_file)
-            .or_else(|| env_or_file("DISCORD_TOKEN", &env_file));
+            .or_else(|| env_or_file("DISCORD_TOKEN", &env_file))
+            .or_else(|| {
+                discord_config
+                    .and_then(|cfg| cfg.token_env.as_deref())
+                    .and_then(|key| env::var(key).ok())
+                    .filter(|value| !value.trim().is_empty())
+            })
+            .or_else(|| discord_config.and_then(|cfg| cfg.token.clone()));
         let mut allowed_users = parse_allowed_users(
             env_or_file("DISCORD_ALLOWED_USERS", &env_file)
                 .as_deref()
                 .unwrap_or(""),
         )?;
+        if allowed_users.is_empty() {
+            if let Some(items) = discord_config.and_then(|cfg| cfg.allowed_users.as_ref()) {
+                allowed_users = parse_allowed_users(&items.join(","))?;
+            }
+        }
         let mut allow_bots = parse_bool(
             env_or_file("DISCORD_ALLOW_BOTS", &env_file)
                 .as_deref()
                 .unwrap_or("false"),
         )?;
+        if env_or_file("DISCORD_ALLOW_BOTS", &env_file).is_none() {
+            if let Some(value) = discord_config.and_then(|cfg| cfg.allow_bots) {
+                allow_bots = value;
+            }
+        }
         let mut require_mention = parse_bool(
             env_or_file("DISCORD_REQUIRE_MENTION", &env_file)
                 .as_deref()
                 .unwrap_or("true"),
         )?;
+        if env_or_file("DISCORD_REQUIRE_MENTION", &env_file).is_none() {
+            if let Some(value) = discord_config.and_then(|cfg| cfg.require_mention) {
+                require_mention = value;
+            }
+        }
         let mut session_prefix = env_or_file("SHADOW_DISCORD_SESSION_PREFIX", &env_file)
+            .or_else(|| gateway_config.and_then(|cfg| cfg.session_prefix.clone()))
             .unwrap_or_else(|| "discord".to_string());
 
-        let rest = iter.collect::<Vec<_>>();
         let mut i = 0;
         while i < rest.len() {
             match rest[i].as_str() {
                 "-h" | "--help" => return Err(gateway_help()),
+                "--config" => {
+                    i += 1;
+                    let _ = required(&rest, i, "--config")?;
+                }
                 "--token" => {
                     i += 1;
                     token = Some(required(&rest, i, "--token")?);
@@ -269,6 +321,7 @@ fn gateway_help() -> String {
     "shadow-agent gateway discord [FLAGS]\n\n\
      Discord flags:\n\
        --token TOKEN              Discord bot token, default from DISCORD_BOT_TOKEN\n\
+       --config PATH              Config file, default shadow.toml or .shadow/config.toml\n\
        --allowed-users IDS        Comma-separated numeric Discord user ids allowed to talk to the bot\n\
        --allow-bots               Allow messages authored by other bots\n\
        --require-mention BOOL     Require @mention in guild channels, default true\n\
@@ -677,5 +730,47 @@ mod tests {
         assert!(args.allowed_users.contains(&456));
         assert!(!args.require_mention);
         assert_eq!(args.agent_args.model.as_deref(), Some("m"));
+    }
+
+    #[test]
+    fn parses_discord_gateway_config_file() {
+        let dir =
+            std::env::temp_dir().join(format!("shadow-gateway-config-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("shadow.toml");
+        std::fs::write(
+            &path,
+            r#"
+            [model]
+            base_url = "http://localhost:1234/v1"
+            model = "configured-model"
+
+            [gateway]
+            session_prefix = "cfg"
+
+            [gateway.discord]
+            token = "configured-token"
+            allowed_users = ["123"]
+            allow_bots = true
+            require_mention = false
+            "#,
+        )
+        .unwrap();
+        let args = GatewayArgs::parse(vec![
+            "discord".into(),
+            "--config".into(),
+            path.display().to_string(),
+        ])
+        .unwrap();
+        assert_eq!(args.token.as_deref(), Some("configured-token"));
+        assert_eq!(args.session_prefix, "cfg");
+        assert!(args.allowed_users.contains(&123));
+        assert!(args.allow_bots);
+        assert!(!args.require_mention);
+        assert_eq!(
+            args.agent_args.config.as_deref(),
+            Some(path.to_str().unwrap())
+        );
+        std::fs::remove_dir_all(dir).ok();
     }
 }

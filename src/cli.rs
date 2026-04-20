@@ -1,6 +1,7 @@
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Args {
     pub task: Option<String>,
+    pub config: Option<String>,
     pub base_url: Option<String>,
     pub api_key: Option<String>,
     pub model: Option<String>,
@@ -25,6 +26,7 @@ impl Args {
     pub fn parse(argv: Vec<String>) -> Result<Self, String> {
         let mut out = Self {
             task: None,
+            config: None,
             base_url: None,
             api_key: None,
             model: None,
@@ -53,6 +55,10 @@ impl Args {
                 "--base-url" => {
                     i += 1;
                     out.base_url = Some(required_value(&argv, i, "--base-url")?);
+                }
+                "--config" => {
+                    i += 1;
+                    out.config = Some(required_value(&argv, i, "--config")?);
                 }
                 "--api-key" => {
                     i += 1;
@@ -138,6 +144,7 @@ pub fn help_text() -> String {
      shadow-agent gateway discord [GATEWAY_FLAGS]\n\n\
      Flags:\n\
        --base-url URL       OpenAI-compatible base URL, default from OPENAI_API_BASE_URL\n\
+       --config PATH        Config file, default shadow.toml or .shadow/config.toml\n\
        --api-key KEY        API key, default from OPENAI_API_KEY\n\
        --model MODEL        Model name, default from OPENAI_API_MODEL\n\
        -C, --workdir DIR    Workspace for tools, default current directory\n\
@@ -175,6 +182,7 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(args.model.as_deref(), Some("m"));
+        assert_eq!(args.config.as_deref(), None);
         assert_eq!(args.max_iters, 7);
         assert_eq!(args.task.as_deref(), Some("do work"));
     }

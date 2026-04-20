@@ -34,6 +34,7 @@ Useful flags:
 
 ```sh
 cargo run -- --base-url http://127.0.0.1:1234/v1 --model qwen3-coder "Fix tests"
+cargo run -- --config shadow.toml "Fix tests"
 cargo run -- --workdir /path/to/project --max-iters 40 "Implement feature X"
 cargo run -- --trajectory .shadow/trajectories/run.jsonl "Investigate bug"
 cargo run -- --report run.json --commands none "Analyze the code"
@@ -43,6 +44,45 @@ cargo run -- --resume bug-123 "Continue and finish the fix"
 cargo run -- --list-sessions
 ```
 
+## Configuration
+
+Shadow reads `shadow.toml` or `.shadow/config.toml` by default. You can override
+the path with `--config PATH` or `SHADOW_CONFIG`. Precedence is:
+
+```text
+CLI flags > environment/.env > shadow.toml > built-in defaults
+```
+
+Use [shadow.example.toml](shadow.example.toml) as a starting point:
+
+```toml
+[model]
+provider = "lmstudio"
+base_url = "http://192.168.1.9:1234/v1"
+model = "qwen3.5-9b"
+api_key_env = "OPENAI_API_KEY"
+
+[agent]
+workdir = "."
+max_iters = 40
+context_chars = 220000
+
+[tools]
+files = "some"
+commands = "all"
+read_guard = true
+
+[gateway]
+session_prefix = "discord"
+
+[gateway.discord]
+enabled = true
+token_env = "DISCORD_BOT_TOKEN"
+allowed_users = ["123456789012345678"]
+allow_bots = false
+require_mention = true
+```
+
 ## Discord Gateway
 
 Discord support is compiled behind the optional `discord` feature so the default
@@ -50,11 +90,7 @@ binary stays small. Build or run it with:
 
 ```sh
 cargo run --features discord -- gateway discord \
-  --token "$DISCORD_BOT_TOKEN" \
-  --allowed-users "123456789012345678" \
-  --require-mention true \
-  --base-url http://192.168.1.9:1234/v1 \
-  --model qwen3.5-9b \
+  --config shadow.toml \
   -C /path/to/workspace
 ```
 

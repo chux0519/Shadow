@@ -10,6 +10,7 @@ regex = "1.12.3"
 rusqlite = { version = "0.39.0", features = ["bundled"] }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.149"
+toml = "0.9.8"
 ureq = { version = "3.3.0", default-features = false, features = ["rustls"], optional = true }
 tokio = { version = "1.48.0", features = ["macros", "rt-multi-thread", "time"], optional = true }
 serenity = { version = "0.12.5", default-features = false, features = ["client", "gateway", "model", "http", "rustls_backend", "utils", "cache"], optional = true }
