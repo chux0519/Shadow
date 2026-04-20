@@ -82,6 +82,8 @@ token_env = "DISCORD_BOT_TOKEN"
 allowed_users = ["123456789012345678"]
 allow_bots = false
 require_mention = true
+home_channel = ""
+home_channel_name = ""
 ```
 
 ## Discord Gateway

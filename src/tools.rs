@@ -3162,9 +3162,12 @@ mod tests {
             0,
         );
         assert!(started.contains("started process p1"));
-        thread::sleep(Duration::from_millis(100));
-        let output = rt.dispatch("process_output", &json!({"id":"p1"}), 0);
-        assert!(output.contains("ready"));
+        let output = rt.dispatch(
+            "wait_process_output",
+            &json!({"id":"p1","pattern":"ready","stream":"stdout","timeout_ms":2000}),
+            0,
+        );
+        assert!(output.contains("matched stdout"), "{output}");
         let status = rt.dispatch("process_status", &json!({"id":"p1"}), 0);
         assert!(status.contains("running"));
         let stopped = rt.dispatch("stop_process", &json!({"id":"p1"}), 0);

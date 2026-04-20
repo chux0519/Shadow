@@ -85,6 +85,8 @@ pub struct DiscordGatewaySection {
     pub enabled: Option<bool>,
     pub token: Option<String>,
     pub token_env: Option<String>,
+    pub home_channel: Option<String>,
+    pub home_channel_name: Option<String>,
     pub allowed_users: Option<Vec<String>>,
     pub allow_bots: Option<bool>,
     pub require_mention: Option<bool>,
@@ -384,6 +386,8 @@ mod tests {
 
             [gateway.discord]
             token_env = "DISCORD_BOT_TOKEN"
+            home_channel = "999"
+            home_channel_name = "Home"
             allowed_users = ["123", "456"]
             allow_bots = true
             require_mention = false
@@ -394,6 +398,14 @@ mod tests {
         assert_eq!(
             loaded.model.as_ref().and_then(|m| m.model.as_deref()),
             Some("local-test")
+        );
+        assert_eq!(
+            loaded
+                .gateway
+                .as_ref()
+                .and_then(|g| g.discord.as_ref())
+                .and_then(|d| d.home_channel.as_deref()),
+            Some("999")
         );
         assert_eq!(
             loaded

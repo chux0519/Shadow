@@ -35,6 +35,8 @@ session_prefix = "discord"
 [gateway.discord]
 enabled = true
 token_env = "DISCORD_BOT_TOKEN"
+home_channel = ""
+home_channel_name = ""
 
 # Replace this with your Discord user id.
 allowed_users = ["123456789012345678"]

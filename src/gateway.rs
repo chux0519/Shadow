@@ -18,6 +18,8 @@ pub struct GatewayArgs {
     pub allowed_users: HashSet<u64>,
     pub allow_bots: bool,
     pub require_mention: bool,
+    pub home_channel: Option<String>,
+    pub home_channel_name: Option<String>,
     pub session_prefix: String,
     pub agent_args: Args,
 }
@@ -110,6 +112,10 @@ impl GatewayArgs {
                 require_mention = value;
             }
         }
+        let mut home_channel = env_or_file("DISCORD_HOME_CHANNEL", &env_file)
+            .or_else(|| discord_config.and_then(|cfg| cfg.home_channel.clone()));
+        let mut home_channel_name = env_or_file("DISCORD_HOME_CHANNEL_NAME", &env_file)
+            .or_else(|| discord_config.and_then(|cfg| cfg.home_channel_name.clone()));
         let mut session_prefix = env_or_file("SHADOW_DISCORD_SESSION_PREFIX", &env_file)
             .or_else(|| gateway_config.and_then(|cfg| cfg.session_prefix.clone()))
             .unwrap_or_else(|| "discord".to_string());
@@ -134,6 +140,14 @@ impl GatewayArgs {
                 "--require-mention" => {
                     i += 1;
                     require_mention = parse_bool(&required(&rest, i, "--require-mention")?)?;
+                }
+                "--home-channel" => {
+                    i += 1;
+                    home_channel = Some(required(&rest, i, "--home-channel")?);
+                }
+                "--home-channel-name" => {
+                    i += 1;
+                    home_channel_name = Some(required(&rest, i, "--home-channel-name")?);
                 }
                 "--session-prefix" => {
                     i += 1;
@@ -196,6 +210,12 @@ impl GatewayArgs {
         if session_prefix.is_empty() {
             session_prefix = "discord".into();
         }
+        home_channel = home_channel
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
+        home_channel_name = home_channel_name
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
 
         Ok(Self {
             platform,
@@ -203,6 +223,8 @@ impl GatewayArgs {
             allowed_users,
             allow_bots,
             require_mention,
+            home_channel,
+            home_channel_name,
             session_prefix,
             agent_args: args,
         })
@@ -325,6 +347,8 @@ fn gateway_help() -> String {
        --allowed-users IDS        Comma-separated numeric Discord user ids allowed to talk to the bot\n\
        --allow-bots               Allow messages authored by other bots\n\
        --require-mention BOOL     Require @mention in guild channels, default true\n\
+       --home-channel ID          Default Discord channel id for proactive delivery\n\
+       --home-channel-name NAME   Display name for the home channel\n\
        --session-prefix PREFIX    SQLite session id prefix, default discord\n\n\
      Agent flags accepted here:\n\
        --base-url URL --api-key KEY --model MODEL -C DIR --max-iters N\n\
@@ -532,6 +556,15 @@ mod discord_impl {
                     exists,
                     dir.display()
                 );
+                if let Some(home) = args.home_channel.as_ref() {
+                    out.push_str("\n- home_channel: ");
+                    out.push_str(home);
+                    if let Some(name) = args.home_channel_name.as_ref() {
+                        out.push_str(" (");
+                        out.push_str(name);
+                        out.push(')');
+                    }
+                }
                 if let Some(summary) = summary.filter(|s| !s.trim().is_empty()) {
                     out.push_str("\n- summary: ");
                     out.push_str(&summary.chars().take(500).collect::<String>());
@@ -750,6 +783,8 @@ mod tests {
 
             [gateway.discord]
             token = "configured-token"
+            home_channel = "789"
+            home_channel_name = "updates"
             allowed_users = ["123"]
             allow_bots = true
             require_mention = false
@@ -760,11 +795,26 @@ mod tests {
             "discord".into(),
             "--config".into(),
             path.display().to_string(),
+            "--token".into(),
+            "configured-token".into(),
+            "--session-prefix".into(),
+            "cfg".into(),
+            "--allowed-users".into(),
+            "123".into(),
+            "--allow-bots".into(),
+            "--require-mention".into(),
+            "false".into(),
+            "--home-channel".into(),
+            "789".into(),
+            "--home-channel-name".into(),
+            "updates".into(),
         ])
         .unwrap();
         assert_eq!(args.token.as_deref(), Some("configured-token"));
         assert_eq!(args.session_prefix, "cfg");
         assert!(args.allowed_users.contains(&123));
+        assert_eq!(args.home_channel.as_deref(), Some("789"));
+        assert_eq!(args.home_channel_name.as_deref(), Some("updates"));
         assert!(args.allow_bots);
         assert!(!args.require_mention);
         assert_eq!(

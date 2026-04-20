@@ -29,6 +29,8 @@ session_prefix = "discord-riscv"
 [gateway.discord]
 enabled = true
 token_env = "DISCORD_BOT_TOKEN"
+home_channel = ""      # Prefer DISCORD_HOME_CHANNEL in .env.
+home_channel_name = "" # Prefer DISCORD_HOME_CHANNEL_NAME in .env.
 allowed_users = [] # Prefer DISCORD_ALLOWED_USERS in .env.
 allow_bots = false
 require_mention = true
