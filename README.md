@@ -62,6 +62,19 @@ In Discord, DM the bot or mention it in a guild channel. Shadow stores one
 SQLite session per DM user or channel, so follow-up messages continue the same
 conversation. By default guild channels require an `@Shadow` mention, bot
 authors are ignored, and `--allowed-users` can restrict who may run the agent.
+Gateway-local commands are handled without calling the model:
+
+```text
+/help
+/status
+/sessions
+/reset
+/new
+```
+
+`/reset` and `/new` clear the current DM/channel session. While Shadow is
+running, the gateway keeps Discord typing active and rejects a second task for
+the same session until the first run finishes.
 
 Core tool families currently include:
 

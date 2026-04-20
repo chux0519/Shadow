@@ -191,6 +191,17 @@ fn run_agent_once(args: GatewayArgs, task: String, session_id: String) -> String
     }
 }
 
+#[cfg(feature = "discord")]
+fn gateway_workdir(args: &GatewayArgs) -> Result<PathBuf, String> {
+    args.agent_args
+        .workdir
+        .as_ref()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
+        .canonicalize()
+        .map_err(|e| format!("failed to resolve workdir: {e}"))
+}
+
 fn required(argv: &[String], idx: usize, flag: &str) -> Result<String, String> {
     argv.get(idx)
         .cloned()
@@ -282,7 +293,11 @@ fn run_discord(_args: GatewayArgs) -> Result<(), String> {
 mod discord_impl {
     use std::{
         collections::HashSet,
-        sync::{Arc, Mutex},
+        sync::{
+            Arc, Mutex,
+            atomic::{AtomicBool, Ordering},
+        },
+        time::Duration,
     };
 
     use serenity::{
@@ -291,7 +306,9 @@ mod discord_impl {
         prelude::{Client, Context, EventHandler},
     };
 
-    use super::{GatewayArgs, run_agent_once};
+    use crate::db::ShadowDb;
+
+    use super::{GatewayArgs, gateway_workdir, run_agent_once};
 
     pub fn run(args: GatewayArgs) -> Result<(), String> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -351,6 +368,13 @@ mod discord_impl {
             }
 
             let prompt = clean_prompt(&msg.content, bot_id);
+            let session_id = session_id(&self.args.session_prefix, &msg);
+            if let Some(reply) =
+                handle_gateway_command(&self.args, &self.busy_sessions, &session_id, &prompt)
+            {
+                let _ = send_chunks(&ctx, msg.channel_id, &reply).await;
+                return;
+            }
             if prompt.trim().is_empty() {
                 let _ = send_chunks(
                     &ctx,
@@ -361,7 +385,6 @@ mod discord_impl {
                 return;
             }
 
-            let session_id = session_id(&self.args.session_prefix, &msg);
             if !mark_busy(&self.busy_sessions, &session_id) {
                 let _ = send_chunks(
                     &ctx,
@@ -378,6 +401,9 @@ mod discord_impl {
             let channel_id = msg.channel_id;
             let http = ctx.http.clone();
             tokio::spawn(async move {
+                let typing_active = Arc::new(AtomicBool::new(true));
+                let typing_task =
+                    tokio::spawn(typing_loop(channel_id, http.clone(), typing_active.clone()));
                 let worker_session_id = session_id.clone();
                 let response = match tokio::task::spawn_blocking(move || {
                     run_agent_once(args, prompt, worker_session_id)
@@ -387,12 +413,146 @@ mod discord_impl {
                     Ok(response) => response,
                     Err(err) => format!("Shadow worker failed: {err}"),
                 };
+                typing_active.store(false, Ordering::Relaxed);
+                let _ = typing_task.await;
                 for chunk in split_discord_message(&response) {
                     let _ = channel_id.say(&http, chunk).await;
                 }
                 let mut guard = busy.lock().expect("busy session mutex poisoned");
                 guard.remove(&session_id);
             });
+        }
+    }
+
+    fn handle_gateway_command(
+        args: &GatewayArgs,
+        busy: &Arc<Mutex<HashSet<String>>>,
+        session_id: &str,
+        prompt: &str,
+    ) -> Option<String> {
+        let trimmed = prompt.trim();
+        if !trimmed.starts_with('/') {
+            return None;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let command = parts.next().unwrap_or("").to_ascii_lowercase();
+        match command.as_str() {
+            "/help" => Some(gateway_command_help()),
+            "/status" => Some(session_status(args, busy, session_id)),
+            "/sessions" => Some(list_gateway_sessions(args)),
+            "/reset" | "/new" => Some(reset_session(args, busy, session_id)),
+            _ => Some(format!(
+                "Unknown Shadow gateway command `{command}`.\n\n{}",
+                gateway_command_help()
+            )),
+        }
+    }
+
+    fn gateway_command_help() -> String {
+        "Shadow gateway commands:\n\
+         - `/help` show this help\n\
+         - `/status` show current session status\n\
+         - `/sessions` list recent Discord gateway sessions in this workspace\n\
+         - `/reset` or `/new` clear this Discord conversation session"
+            .to_string()
+    }
+
+    fn session_status(
+        args: &GatewayArgs,
+        busy: &Arc<Mutex<HashSet<String>>>,
+        session_id: &str,
+    ) -> String {
+        let running = busy
+            .lock()
+            .map(|guard| guard.contains(session_id))
+            .unwrap_or(false);
+        match gateway_workdir(args).and_then(|dir| {
+            let db = ShadowDb::open(&dir)?;
+            let exists = db.has_session(session_id)?;
+            let summary = db.session_summary(session_id)?;
+            Ok((dir, exists, summary))
+        }) {
+            Ok((dir, exists, summary)) => {
+                let mut out = format!(
+                    "Shadow session `{session_id}`\n- running: {}\n- saved: {}\n- workdir: {}",
+                    running,
+                    exists,
+                    dir.display()
+                );
+                if let Some(summary) = summary.filter(|s| !s.trim().is_empty()) {
+                    out.push_str("\n- summary: ");
+                    out.push_str(&summary.chars().take(500).collect::<String>());
+                }
+                out
+            }
+            Err(err) => format!("Shadow status error: {err}"),
+        }
+    }
+
+    fn list_gateway_sessions(args: &GatewayArgs) -> String {
+        match gateway_workdir(args).and_then(|dir| {
+            let db = ShadowDb::open(&dir)?;
+            let sessions = db.list_sessions(100)?;
+            Ok(sessions)
+        }) {
+            Ok(sessions) => {
+                let mut lines = sessions
+                    .into_iter()
+                    .filter(|session| session.id.starts_with(&args.session_prefix))
+                    .take(10)
+                    .map(|session| {
+                        format!(
+                            "- `{}` [{}] {}",
+                            session.id,
+                            session.outcome,
+                            trim_one_line(&session.task, 90)
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                if lines.is_empty() {
+                    "No saved Shadow Discord sessions in this workspace.".into()
+                } else {
+                    lines.insert(0, "Recent Shadow Discord sessions:".into());
+                    lines.join("\n")
+                }
+            }
+            Err(err) => format!("Shadow sessions error: {err}"),
+        }
+    }
+
+    fn reset_session(
+        args: &GatewayArgs,
+        busy: &Arc<Mutex<HashSet<String>>>,
+        session_id: &str,
+    ) -> String {
+        let running = busy
+            .lock()
+            .map(|guard| guard.contains(session_id))
+            .unwrap_or(false);
+        if running {
+            return "This Shadow session is currently running. Wait for it to finish before reset."
+                .into();
+        }
+        match gateway_workdir(args).and_then(|dir| {
+            let db = ShadowDb::open(&dir)?;
+            db.delete_session(session_id)
+        }) {
+            Ok(true) => format!("Reset Shadow session `{session_id}`."),
+            Ok(false) => format!("No saved Shadow session existed for `{session_id}`."),
+            Err(err) => format!("Shadow reset error: {err}"),
+        }
+    }
+
+    async fn typing_loop(
+        channel_id: ChannelId,
+        http: Arc<serenity::http::Http>,
+        active: Arc<AtomicBool>,
+    ) {
+        while active.load(Ordering::Relaxed) {
+            tokio::time::sleep(Duration::from_secs(8)).await;
+            if active.load(Ordering::Relaxed) {
+                let _ = channel_id.broadcast_typing(&http).await;
+            }
         }
     }
 
@@ -481,6 +641,15 @@ mod discord_impl {
             out.push(current);
         }
         out
+    }
+
+    fn trim_one_line(text: &str, limit: usize) -> String {
+        let one_line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if one_line.chars().count() <= limit {
+            one_line
+        } else {
+            format!("{}...", one_line.chars().take(limit).collect::<String>())
+        }
     }
 }
 

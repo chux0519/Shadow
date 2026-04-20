@@ -466,6 +466,29 @@ impl ShadowDb {
         .map(|v| v.is_some())
         .map_err(|e| format!("failed to check session: {e}"))
     }
+
+    pub fn delete_session(&self, session_id: &str) -> Result<bool, String> {
+        let mut conn = self.connect()?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| format!("failed to start delete session tx: {e}"))?;
+        tx.execute(
+            "DELETE FROM messages WHERE session_id = ?1",
+            params![session_id],
+        )
+        .map_err(|e| format!("failed to delete session messages: {e}"))?;
+        tx.execute(
+            "DELETE FROM tool_events WHERE session_id = ?1",
+            params![session_id],
+        )
+        .map_err(|e| format!("failed to delete session tool events: {e}"))?;
+        let deleted = tx
+            .execute("DELETE FROM sessions WHERE id = ?1", params![session_id])
+            .map_err(|e| format!("failed to delete session row: {e}"))?;
+        tx.commit()
+            .map_err(|e| format!("failed to commit delete session: {e}"))?;
+        Ok(deleted > 0)
+    }
 }
 
 fn collect_rows<T>(
@@ -573,6 +596,9 @@ mod tests {
             db.session_summary("s1").unwrap().as_deref(),
             Some("summary hello")
         );
+        assert!(db.delete_session("s1").unwrap());
+        assert!(!db.has_session("s1").unwrap());
+        assert!(db.load_messages("s1").unwrap().is_empty());
         fs::remove_dir_all(dir).ok();
     }
 
