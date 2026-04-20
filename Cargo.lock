@@ -1255,12 +1255,15 @@ dependencies = [
 name = "shadow-agent"
 version = "0.1.0"
 dependencies = [
+ "futures-util",
  "regex",
+ "reqwest",
  "rusqlite",
  "serde",
  "serde_json",
  "serenity",
  "tokio",
+ "tokio-tungstenite",
  "toml",
  "ureq",
 ]

@@ -12,6 +12,12 @@ base_url = "http://192.168.1.9:1234/v1" # Override with OPENAI_API_BASE_URL in .
 model = "qwen3.5-9b"                    # Override with OPENAI_API_MODEL in .env if needed.
 api_key_env = "OPENAI_API_KEY"
 
+[network]
+proxy = "" # Prefer SHADOW_HTTP_PROXY in .env for machine-local values.
+proxy_env = "SHADOW_HTTP_PROXY"
+no_proxy = ["localhost", "127.0.0.1", "192.168.1.9"]
+no_proxy_env = "SHADOW_NO_PROXY"
+
 [agent]
 workdir = "." # Run the binary from the workspace you want Shadow to manage.
 max_iters = 40

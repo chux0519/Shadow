@@ -2,4 +2,5 @@
 /.env
 /.shadow/
 /bench/results/
+shadow-gateway.local.*
 **/__pycache__/

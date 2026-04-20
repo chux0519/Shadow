@@ -13,6 +13,14 @@ base_url = "http://192.168.1.9:1234/v1"
 model = "qwen3.5-9b"
 api_key_env = "OPENAI_API_KEY"
 
+[network]
+# Optional global HTTP CONNECT proxy for LLM clients and gateways.
+# Prefer SHADOW_HTTP_PROXY in .env for machine-local values.
+proxy = ""
+proxy_env = "SHADOW_HTTP_PROXY"
+no_proxy = ["localhost", "127.0.0.1"]
+no_proxy_env = "SHADOW_NO_PROXY"
+
 [agent]
 workdir = "."
 max_iters = 40

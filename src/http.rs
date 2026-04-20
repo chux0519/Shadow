@@ -12,12 +12,32 @@ pub struct UrlParts {
 }
 
 pub fn post_json(url: &str, bearer: &str, body: &str, timeout_secs: u64) -> Result<String, String> {
+    post_json_with_proxy(url, bearer, body, timeout_secs, None)
+}
+
+pub fn post_json_with_proxy(
+    url: &str,
+    bearer: &str,
+    body: &str,
+    timeout_secs: u64,
+    proxy: Option<&str>,
+) -> Result<String, String> {
     if url.starts_with("https://") {
-        return post_json_ureq(url, bearer, body, timeout_secs);
+        return post_json_ureq(url, bearer, body, timeout_secs, proxy);
     }
     let parts = parse_http_url(url)?;
-    let mut stream = TcpStream::connect((&parts.host[..], parts.port))
-        .map_err(|e| format!("connect {}:{} failed: {e}", parts.host, parts.port))?;
+    let proxy_parts = match proxy {
+        Some(proxy) if !proxy.trim().is_empty() => Some(parse_http_url(proxy)?),
+        _ => None,
+    };
+    let connect_host = proxy_parts.as_ref().unwrap_or(&parts);
+    let mut stream =
+        TcpStream::connect((&connect_host.host[..], connect_host.port)).map_err(|e| {
+            format!(
+                "connect {}:{} failed: {e}",
+                connect_host.host, connect_host.port
+            )
+        })?;
     let timeout = Some(Duration::from_secs(timeout_secs));
     stream.set_read_timeout(timeout).ok();
     stream.set_write_timeout(timeout).ok();
@@ -35,7 +55,11 @@ pub fn post_json(url: &str, bearer: &str, body: &str, timeout_secs: u64) -> Resu
          Connection: close\r\n\
          {}\
          Content-Length: {}\r\n\r\n{}",
-        parts.path,
+        if proxy_parts.is_some() {
+            url
+        } else {
+            &parts.path
+        },
         parts.host,
         auth,
         body.as_bytes().len(),
@@ -84,10 +108,17 @@ fn post_json_ureq(
     bearer: &str,
     body: &str,
     timeout_secs: u64,
+    proxy: Option<&str>,
 ) -> Result<String, String> {
-    let config = ureq::Agent::config_builder()
+    let mut config = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(timeout_secs)))
-        .build();
+        .proxy(None);
+    if let Some(proxy) = proxy.filter(|value| !value.trim().is_empty()) {
+        let proxy =
+            ureq::Proxy::new(proxy).map_err(|e| format!("invalid HTTPS proxy {proxy:?}: {e}"))?;
+        config = config.proxy(Some(proxy));
+    }
+    let config = config.build();
     let agent: ureq::Agent = config.into();
     let mut request = agent
         .post(url)
@@ -109,6 +140,7 @@ fn post_json_ureq(
 fn get_text_ureq(url: &str, timeout_secs: u64, max_bytes: usize) -> Result<String, String> {
     let config = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(timeout_secs)))
+        .proxy(None)
         .build();
     let agent: ureq::Agent = config.into();
     let mut response = agent
@@ -138,6 +170,7 @@ fn post_json_ureq(
     _bearer: &str,
     _body: &str,
     _timeout_secs: u64,
+    _proxy: Option<&str>,
 ) -> Result<String, String> {
     Err("https:// endpoints require building with --features https; local LM Studio http:// endpoints work in the default static build".into())
 }
@@ -163,6 +196,19 @@ pub fn parse_http_url(url: &str) -> Result<UrlParts, String> {
         return Err(format!("invalid URL: {url}"));
     }
     Ok(UrlParts { host, port, path })
+}
+
+pub fn host_from_url(url: &str) -> Option<String> {
+    if let Ok(parts) = parse_http_url(url) {
+        return Some(parts.host);
+    }
+    let rest = url.strip_prefix("https://")?;
+    let authority = rest.split('/').next().unwrap_or(rest);
+    let host = match authority.rsplit_once(':') {
+        Some((host, port)) if port.chars().all(|c| c.is_ascii_digit()) => host,
+        _ => authority,
+    };
+    (!host.is_empty()).then(|| host.to_ascii_lowercase())
 }
 
 fn decode_response(raw: &[u8]) -> Result<String, String> {

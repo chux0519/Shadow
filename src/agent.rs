@@ -44,6 +44,8 @@ impl Agent {
             base_url: config.base_url.clone(),
             api_key: config.api_key.clone(),
             model: config.model.clone(),
+            http_proxy: config.http_proxy.clone(),
+            no_proxy: config.no_proxy.clone(),
         };
         let tools = ToolRuntime::new(
             config.workdir.clone(),
@@ -408,6 +410,8 @@ mod tests {
             base_url: "http://127.0.0.1:1/v1".into(),
             api_key: String::new(),
             model: "m".into(),
+            http_proxy: None,
+            no_proxy: Vec::new(),
             workdir: std::env::current_dir().unwrap(),
             max_iters: 1,
             session_id: crate::db::new_session_id(),

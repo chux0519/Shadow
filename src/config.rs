@@ -29,6 +29,8 @@ pub struct Config {
     pub base_url: String,
     pub api_key: String,
     pub model: String,
+    pub http_proxy: Option<String>,
+    pub no_proxy: Vec<String>,
     pub workdir: PathBuf,
     pub max_iters: usize,
     pub session_id: String,
@@ -45,9 +47,18 @@ pub struct Config {
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct ShadowConfigFile {
     pub model: Option<ModelSection>,
+    pub network: Option<NetworkSection>,
     pub agent: Option<AgentSection>,
     pub tools: Option<ToolsSection>,
     pub gateway: Option<GatewaySection>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct NetworkSection {
+    pub proxy: Option<String>,
+    pub proxy_env: Option<String>,
+    pub no_proxy: Option<Vec<String>>,
+    pub no_proxy_env: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -129,6 +140,35 @@ impl Config {
                 .or_else(|| file_config.model.as_ref().and_then(|m| m.model.clone())),
         )
         .unwrap_or_else(|| "qwen3.5-9b".to_string());
+        let http_proxy = env_or_file("SHADOW_HTTP_PROXY", &env_file)
+            .or_else(|| env_or_file("SHADOW_PROXY", &env_file))
+            .or_else(|| {
+                file_config
+                    .network
+                    .as_ref()
+                    .and_then(|n| n.proxy_env.as_deref())
+                    .and_then(|key| env_or_file(key, &env_file).or_else(|| env::var(key).ok()))
+            })
+            .or_else(|| file_config.network.as_ref().and_then(|n| n.proxy.clone()))
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
+        let no_proxy = env_or_file("SHADOW_NO_PROXY", &env_file)
+            .or_else(|| env_or_file("NO_PROXY", &env_file))
+            .or_else(|| {
+                file_config
+                    .network
+                    .as_ref()
+                    .and_then(|n| n.no_proxy_env.as_deref())
+                    .and_then(|key| env_or_file(key, &env_file).or_else(|| env::var(key).ok()))
+            })
+            .map(|raw| split_csv(&raw))
+            .or_else(|| {
+                file_config
+                    .network
+                    .as_ref()
+                    .and_then(|n| n.no_proxy.clone())
+            })
+            .unwrap_or_default();
 
         let file_files = file_config.tools.as_ref().and_then(|t| t.files.as_deref());
         let file_commands = file_config
@@ -154,6 +194,8 @@ impl Config {
             base_url: trim_trailing_slash(&base_url.ok_or("missing base URL")?),
             api_key: api_key.unwrap_or_default(),
             model,
+            http_proxy,
+            no_proxy,
             workdir,
             max_iters: if args.max_iters != 30 {
                 args.max_iters
@@ -275,6 +317,14 @@ fn parse_commands_policy(raw: Option<&str>, yolo: bool) -> Result<CommandsPolicy
             }
         }
     }
+}
+
+fn split_csv(raw: &str) -> Vec<String> {
+    raw.split(',')
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .map(ToOwned::to_owned)
+        .collect()
 }
 
 fn first_some<T>(a: Option<T>, b: Option<T>) -> Option<T> {

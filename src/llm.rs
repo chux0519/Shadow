@@ -72,6 +72,8 @@ pub struct ChatClient {
     pub base_url: String,
     pub api_key: String,
     pub model: String,
+    pub http_proxy: Option<String>,
+    pub no_proxy: Vec<String>,
 }
 
 impl ChatClient {
@@ -84,8 +86,28 @@ impl ChatClient {
             "tool_choice": "auto",
             "temperature": 0.2,
         });
-        let response = http::post_json(&url, &self.api_key, &body.to_string(), 600)?;
+        let response = http::post_json_with_proxy(
+            &url,
+            &self.api_key,
+            &body.to_string(),
+            600,
+            self.proxy_for_url(&url),
+        )?;
         parse_chat_response(&response)
+    }
+
+    fn proxy_for_url(&self, url: &str) -> Option<&str> {
+        let proxy = self.http_proxy.as_deref()?;
+        let host = http::host_from_url(url)?;
+        let bypass = self.no_proxy.iter().any(|pattern| {
+            let pattern = pattern.trim();
+            pattern == "*"
+                || pattern.eq_ignore_ascii_case(&host)
+                || pattern
+                    .strip_prefix('.')
+                    .is_some_and(|suffix| host.ends_with(suffix))
+        });
+        (!bypass).then_some(proxy)
     }
 }
 

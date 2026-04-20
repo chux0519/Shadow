@@ -52,6 +52,8 @@ fn agent_runs_openai_tool_loop_against_mock_server() {
         base_url: format!("http://{addr}/v1"),
         api_key: String::new(),
         model: "mock".into(),
+        http_proxy: None,
+        no_proxy: Vec::new(),
         workdir: workspace.clone(),
         max_iters: 3,
         session_id: shadow_agent::db::new_session_id(),
