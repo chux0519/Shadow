@@ -1,6 +1,11 @@
-# Example Shadow configuration.
-# Precedence: CLI flags > environment/.env > this file > built-in defaults.
-# Keep secrets in environment variables where possible.
+# Example Shadow configuration for local development.
+#
+# Precedence:
+#   CLI flags > environment/.env > this file > built-in defaults
+#
+# Keep secrets in environment variables where possible:
+#   export OPENAI_API_KEY=lm-studio
+#   export DISCORD_BOT_TOKEN=...
 
 [model]
 provider = "lmstudio"
@@ -15,8 +20,13 @@ context_chars = 220000
 quiet = false
 
 [tools]
-files = "some"       # some, all, none
-commands = "all"     # all, none, or comma whitelist such as "git,cargo,uv"
+# Filesystem policy: some, all, none.
+files = "some"
+
+# Command policy: all, none, or a comma whitelist such as "git,cargo,uv".
+commands = "all"
+
+# Require reading existing files before editing them.
 read_guard = true
 
 [gateway]
@@ -25,6 +35,12 @@ session_prefix = "discord"
 [gateway.discord]
 enabled = true
 token_env = "DISCORD_BOT_TOKEN"
+
+# Replace this with your Discord user id.
 allowed_users = ["123456789012345678"]
+
+# Keep false unless you intentionally want bot-to-bot traffic.
 allow_bots = false
+
+# In server channels, require @mention. DMs do not need a mention.
 require_mention = true

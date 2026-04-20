@@ -53,7 +53,9 @@ the path with `--config PATH` or `SHADOW_CONFIG`. Precedence is:
 CLI flags > environment/.env > shadow.toml > built-in defaults
 ```
 
-Use [shadow.example.toml](shadow.example.toml) as a starting point:
+Use [shadow.example.toml](shadow.example.toml) for local development, or
+[shadow.riscv.toml](shadow.riscv.toml) for the RISC-V gateway deployment you can
+edit before copying the binary:
 
 ```toml
 [model]

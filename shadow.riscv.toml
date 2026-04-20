@@ -1,0 +1,36 @@
+# Shadow configuration for the RISC-V deployment target.
+#
+# Edit this file before testing:
+#   1. Set [agent].workdir to the directory on the RISC-V machine.
+#   2. Replace gateway.discord.allowed_users with your Discord user id.
+#   3. Export DISCORD_BOT_TOKEN on the RISC-V machine.
+#
+# Runtime example:
+#   DISCORD_BOT_TOKEN=... ./shadow-agent gateway discord --config shadow.riscv.toml
+
+[model]
+provider = "lmstudio"
+base_url = "http://192.168.1.9:1234/v1"
+model = "qwen3.5-9b"
+api_key = "lm-studio"
+
+[agent]
+workdir = "/home/yongsheng/shadow-workspace"
+max_iters = 40
+context_chars = 220000
+quiet = false
+
+[tools]
+files = "some"
+commands = "all"
+read_guard = true
+
+[gateway]
+session_prefix = "discord-riscv"
+
+[gateway.discord]
+enabled = true
+token_env = "DISCORD_BOT_TOKEN"
+allowed_users = ["123456789012345678"]
+allow_bots = false
+require_mention = true
