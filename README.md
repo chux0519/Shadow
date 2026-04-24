@@ -43,6 +43,10 @@ cargo run -- --resume bug-123 "Continue and finish the fix"
 cargo run -- --list-sessions
 ```
 
+Repository-level agent conventions live in [AGENT.md](AGENT.md). Keep that file
+updated when interaction rules, TUI behavior, or machine bootstrap assumptions
+change.
+
 ## Configuration
 
 Shadow reads `shadow.toml` or `.shadow/config.toml` by default. You can override
@@ -209,3 +213,16 @@ Current cases cover:
 
 Results are written as JSON with command lines, stdout/stderr tails, durations,
 workspace paths, verifier details, report counters, and SQLite state counts.
+
+## Headless TUI Tests
+
+The local CLI/TUI has headless coverage for both a smoke path and queued
+steering behavior:
+
+```sh
+cargo test tui_headless -- --nocapture
+cargo test tui_steering -- --nocapture
+```
+
+These tests use the workspace-local `ht` binary at `.shadow/bin/ht` when
+present, and the steering test builds with `--features https` before running.
